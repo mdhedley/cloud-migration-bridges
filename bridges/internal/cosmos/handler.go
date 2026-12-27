@@ -562,6 +562,7 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 				out = append(out, containerWireMap(dbSchema.ID, c))
 			}
 			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+			w.Header().Set("X-Ms-Alt-Content-Path", cosmosDBAltContentPath(dbSchema.ID))
 			return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
 				"_rid":                dbSchema.RID,
 				"DocumentCollections": out,
@@ -591,6 +592,7 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 			})
 			_ = h.store.EnsureCollection(ctx, cs.ID)
 			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			w.Header().Set("X-Ms-Alt-Content-Path", cosmosDBAltContentPath(dbSchema.ID))
 			return writeJSONWithStatus(w, r, http.StatusCreated, containerWireMap(dbSchema.ID, cs))
 		default:
 			return badRequestErr("Unsupported method on /colls")
@@ -612,6 +614,7 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 				canonDB = dbName
 			}
 			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+			w.Header().Set("X-Ms-Alt-Content-Path", cosmosDBAltContentPath(canonDB))
 			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(canonDB, cs))
 		case http.MethodPut:
 			cs, ok := h.catalog.GetContainer(dbName, collName)
@@ -623,6 +626,7 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 				canonDB = dbName
 			}
 			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			w.Header().Set("X-Ms-Alt-Content-Path", cosmosDBAltContentPath(canonDB))
 			return writeJSONWithStatus(w, r, http.StatusOK, containerWireMap(canonDB, cs))
 		case http.MethodDelete:
 			cs, ok := h.catalog.GetContainer(dbName, collName)
@@ -638,6 +642,7 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 			}
 			_ = h.store.DeleteCollection(ctx, cs.ID)
 			setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(h.currentLSN()))
+			w.Header().Set("X-Ms-Alt-Content-Path", cosmosDBAltContentPath(canonDB))
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		default:
@@ -682,6 +687,7 @@ func (h *Handler) handleCosmosREST(ctx context.Context, w http.ResponseWriter, r
 		}
 		etag := fmt.Sprintf(`"%s-pkranges-%d"`, schema.RID, n)
 		setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+		w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(canonDB, schema.ID))
 		w.Header().Set("ETag", etag)
 		if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && etagMatches(inm, etag) {
 			w.Header().Set("x-ms-item-count", "0")
@@ -905,6 +911,7 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 			return err
 		}
 		setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(h.currentLSN()))
+		w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 		return writeJSONWithStatus(w, r, http.StatusOK, plan)
 	}
 
@@ -1035,6 +1042,7 @@ func (h *Handler) handlePostDocs(ctx context.Context, w http.ResponseWriter, r *
 	}
 	etag := FormatCosmosETag(saved.UpdateTime)
 	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.Header().Set("ETag", etag)
 	return writeJSONWithStatus(w, r, status, out)
 }
@@ -1071,6 +1079,7 @@ func (h *Handler) handleGetDoc(ctx context.Context, w http.ResponseWriter, r *ht
 	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" {
 		if FormatCosmosETag(stored.UpdateTime) == inm {
 			setCosmosHeaders(w.Header(), r, "1.00", FormatCosmosSessionToken(stored.LSN))
+			w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 			w.Header().Set("ETag", FormatCosmosETag(stored.UpdateTime))
 			w.WriteHeader(http.StatusNotModified)
 			return nil
@@ -1089,6 +1098,7 @@ func (h *Handler) handleGetDoc(ctx context.Context, w http.ResponseWriter, r *ht
 	}
 	etag := FormatCosmosETag(stored.UpdateTime)
 	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.Header().Set("ETag", etag)
 	return writeJSONWithStatus(w, r, http.StatusOK, out)
 }
@@ -1182,6 +1192,7 @@ func (h *Handler) handleReplaceDoc(ctx context.Context, w http.ResponseWriter, r
 	}
 	etag := FormatCosmosETag(saved.UpdateTime)
 	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.Header().Set("ETag", etag)
 	return writeJSONWithStatus(w, r, http.StatusOK, out)
 }
@@ -1286,11 +1297,12 @@ func (h *Handler) handlePatchDoc(ctx context.Context, w http.ResponseWriter, r *
 	}
 	etag := FormatCosmosETag(saved.UpdateTime)
 	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(len(body), true, 0), FormatCosmosSessionToken(lsn))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.Header().Set("ETag", etag)
 	return writeJSONWithStatus(w, r, http.StatusOK, out)
 }
 
-func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, _ string, schema ContainerSchema, docID string) error {
+func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r *http.Request, db string, schema ContainerSchema, docID string) error {
 	if err := h.checkConsistency(ctx, r, "DeleteItem"); err != nil {
 		return err
 	}
@@ -1352,6 +1364,7 @@ func (h *Handler) handleDeleteDoc(ctx context.Context, w http.ResponseWriter, r 
 
 	lsn := h.bumpLSN()
 	setCosmosHeaders(w.Header(), r, "5.00", FormatCosmosSessionToken(lsn))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -1397,6 +1410,7 @@ func (h *Handler) handleListDocs(ctx context.Context, w http.ResponseWriter, r *
 		lsn = cur
 	}
 	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, len(docs)), FormatCosmosSessionToken(lsn))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.Header().Set("x-ms-item-count", strconv.Itoa(len(out)))
 	return writeJSONWithStatus(w, r, http.StatusOK, map[string]any{
 		"_rid":      schema.RID,
@@ -1586,6 +1600,7 @@ func (h *Handler) handleSQLQuery(ctx context.Context, w http.ResponseWriter, r *
 	}
 
 	setCosmosHeaders(w.Header(), r, ComputeRequestCharge(1024, false, len(docs)), FormatCosmosSessionToken(h.currentLSN()))
+	w.Header().Set("X-Ms-Alt-Content-Path", cosmosCollAltContentPath(db, schema.ID))
 	w.Header().Set("x-ms-item-count", strconv.Itoa(len(results)))
 	if nextCont != "" {
 		w.Header().Set("x-ms-continuation", nextCont)
@@ -1615,6 +1630,14 @@ func etagMatches(headerVal, etag string) bool {
 		}
 	}
 	return false
+}
+
+func cosmosDBAltContentPath(db string) string {
+	return fmt.Sprintf("dbs/%s", url.PathEscape(db))
+}
+
+func cosmosCollAltContentPath(db, coll string) string {
+	return fmt.Sprintf("dbs/%s/colls/%s", url.PathEscape(db), url.PathEscape(coll))
 }
 
 func setCosmosHeaders(h http.Header, r *http.Request, charge string, sessionTok string) {

@@ -15,6 +15,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import tempfile
@@ -569,59 +570,1053 @@ def _t3_07(ctx: TestContext) -> None:
     ctx.assert_in(expected_w3c, _mockgcp_audit_text(ctx), "Diagnostic-Id W3C trace correlation")
 
 
+def _emulator_host_port(ctx: TestContext, slug: str) -> str:
+    ep = ctx.targets.endpoint(slug)
+    parsed = urllib.parse.urlsplit(ep)
+    if parsed.netloc:
+        return parsed.netloc
+    return ep.removeprefix("http://").removeprefix("https://").rstrip("/")
+
+
+def _emulator_http_url(ctx: TestContext, slug: str) -> str:
+    return ctx.targets.endpoint(slug).rstrip("/")
+
+
+def _run_py_stage2_snippet(
+    ctx: TestContext,
+    snippet: str,
+    *,
+    env: dict[str, str],
+    label: str,
+) -> None:
+    py_root = ctx.repo_path("sdks", "python").resolve()
+    cmd = (
+        ["uv", "run", "--frozen", "python", "-c", snippet]
+        if shutil.which("uv")
+        else [sys.executable, "-c", snippet]
+    )
+    res = ctx.run_cmd(cmd, cwd=py_root, env=env, timeout=max(ctx.timeout, 120.0))
+    ctx.assert_exit_code(res, 0, label)
+
+
+def _ensure_ts_pkg_built(ctx: TestContext, pkg_filter: str, pkg_dir: str) -> Path:
+    ts_root = ctx.repo_path("sdks", "typescript").resolve()
+    if not (ts_root / "node_modules").is_dir():
+        inst = ctx.run_cmd(
+            ["pnpm", "install", "--frozen-lockfile"],
+            cwd=ts_root,
+            timeout=max(ctx.timeout, 180.0),
+        )
+        ctx.assert_exit_code(inst, 0, "TypeScript workspace pnpm install")
+    core_dist = ts_root / "packages" / "core" / "dist" / "index.js"
+    if not core_dist.is_file():
+        bld_core = ctx.run_cmd(
+            ["pnpm", "--filter", "@cloud-migration-bridges/core", "build"],
+            cwd=ts_root,
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(bld_core, 0, "TypeScript core build")
+    pkg_dist = ts_root / "packages" / pkg_dir / "dist" / "index.js"
+    if not pkg_dist.is_file():
+        bld_pkg = ctx.run_cmd(
+            ["pnpm", "--filter", pkg_filter, "build"],
+            cwd=ts_root,
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(bld_pkg, 0, f"TypeScript {pkg_filter} build")
+    ctx.assert_true(pkg_dist.is_file(), f"Missing built TypeScript entry: {pkg_dist}")
+    return pkg_dist
+
+
+def _build_java_module_classpath(ctx: TestContext, module_name: str, tmp_path: Path) -> str:
+    java_root = ctx.repo_path("sdks", "java").resolve()
+    cp_file = tmp_path / f"{module_name}.cp"
+    res = ctx.run_cmd(
+        [
+            "mvn",
+            "-B",
+            "-q",
+            "-f",
+            str(java_root / "pom.xml"),
+            "-pl",
+            module_name,
+            "-am",
+            "compile",
+            "dependency:build-classpath",
+            f"-Dmdep.outputFile={cp_file}",
+        ],
+        cwd=java_root,
+        timeout=max(ctx.timeout, 180.0),
+    )
+    ctx.assert_exit_code(res, 0, f"Java {module_name} compile & classpath")
+    dep_cp = cp_file.read_text(encoding="utf-8").strip() if cp_file.is_file() else ""
+    parts = [
+        str(tmp_path),
+        str(java_root / module_name / "target" / "classes"),
+        str(java_root / "core" / "target" / "classes"),
+    ]
+    if dep_cp:
+        parts.append(dep_cp)
+    return os.pathsep.join(parts)
+
+
+def _build_ddb_pairwise_item(run: str, prefix: str = "s1") -> dict[str, Any]:
+    return {
+        "PK": {"S": f"{prefix}.acct/a.b#c~{run}"},
+        "SK": {"S": f"{prefix}.ord/v1.sub#2~{run}"},
+        "status": {"S": "OPEN"},
+        "tags_ss": {"SS": ["alpha", "beta", "tag.dot/slash"]},
+        "nums_ns": {"NS": ["-123.456", "42", "900719925474099312345"]},
+        "bins_bs": {
+            "BS": [
+                base64.b64encode(b"bin-one").decode("ascii"),
+                base64.b64encode(b"bin-two").decode("ascii"),
+            ]
+        },
+        "big_int": {"N": "900719925474099312345678901234567890"},
+        "big_dec": {"N": "12345678901234567890.123456789012345"},
+        "meta.tag": {"S": f"bilingual.{prefix}"},
+        "special$key": {"S": "dollar/slash"},
+        "nested.map": {
+            "M": {
+                "k.dot": {"S": "dot-val"},
+                "n/big": {"N": "900719925474099312345"},
+                "flag$1": {"BOOL": True},
+            }
+        },
+    }
+
+
+def _assert_ddb_pairwise_item(
+    ctx: TestContext,
+    actual: dict[str, Any],
+    expected: dict[str, Any],
+    label: str,
+) -> None:
+    for key in ("PK", "SK", "status", "big_int", "big_dec", "meta.tag", "special$key"):
+        ctx.assert_eq(actual.get(key), expected[key], f"{label} field {key!r}")
+    ctx.assert_eq(
+        sorted(_as_list(_as_dict(actual.get("tags_ss")).get("SS"))),
+        sorted(expected["tags_ss"]["SS"]),
+        f"{label} SS set",
+    )
+    ctx.assert_eq(
+        sorted(_as_list(_as_dict(actual.get("nums_ns")).get("NS"))),
+        sorted(expected["nums_ns"]["NS"]),
+        f"{label} NS set",
+    )
+    ctx.assert_eq(
+        sorted(_as_list(_as_dict(actual.get("bins_bs")).get("BS"))),
+        sorted(expected["bins_bs"]["BS"]),
+        f"{label} BS set",
+    )
+    actual_nested = _as_dict(_as_dict(actual.get("nested.map")).get("M"))
+    exp_nested = expected["nested.map"]["M"]
+    for nk, nv in exp_nested.items():
+        ctx.assert_eq(actual_nested.get(nk), nv, f"{label} nested.map[{nk!r}]")
+
+
+def _ddb_stage1_get_item(ctx: TestContext, table: str, item: dict[str, Any], label: str) -> dict[str, Any]:
+    r_get = ctx.http_request(
+        "POST",
+        ctx.url("aws-dynamodb", "/"),
+        headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "DynamoDB_20120810.GetItem"},
+        body=json.dumps({"TableName": table, "Key": {"PK": item["PK"], "SK": item["SK"]}}),
+    )
+    ctx.assert_status(r_get, 200, f"Stage 1 DDB GetItem ({label})")
+    ctx.assert_ddb_crc32(r_get)
+    got = _as_dict(r_get.json_dict().get("Item"))
+    ctx.assert_true(bool(got), f"Stage 1 DDB GetItem returned empty Item ({label})")
+    return got
+
+
+def _run_ddb_stage2_python(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    table: str,
+    s1_item: dict[str, Any],
+    s2_item: dict[str, Any],
+) -> None:
+    snippet = (
+        "import base64, json\n"
+        "from cloud_migration_bridges.aws.dynamodb import DynamoDBBridgeClient\n"
+        f"s1 = json.loads({json.dumps(s1_item)!r})\n"
+        f"s2 = json.loads({json.dumps(s2_item)!r})\n"
+        f"client = DynamoDBBridgeClient(project_id={proj!r}, emulator_host={fs_host!r})\n"
+        f"got = client.get_item(TableName={table!r}, Key={{'PK': s1['PK'], 'SK': s1['SK']}}).get('Item')\n"
+        "assert got is not None, 'Python Stage 2 get_item returned None'\n"
+        "for k in ('PK', 'SK', 'status', 'big_int', 'big_dec', 'meta.tag', 'special$key'):\n"
+        "    assert got.get(k) == s1[k], f'Python DDB mismatch on {k}: {got.get(k)!r} != {s1[k]!r}'\n"
+        "assert sorted(got['tags_ss']['SS']) == sorted(s1['tags_ss']['SS'])\n"
+        "assert sorted(got['nums_ns']['NS']) == sorted(s1['nums_ns']['NS'])\n"
+        "got_bs = sorted(x if isinstance(x, bytes) else base64.b64decode(x) for x in got['bins_bs']['BS'])\n"
+        "exp_bs = sorted(base64.b64decode(x) for x in s1['bins_bs']['BS'])\n"
+        "assert got_bs == exp_bs, f'Python DDB BS mismatch: {got_bs!r} != {exp_bs!r}'\n"
+        "assert got['nested.map']['M'] == s1['nested.map']['M']\n"
+        f"client.put_item(TableName={table!r}, Item=s2)\n"
+    )
+    _run_py_stage2_snippet(
+        ctx,
+        snippet,
+        env={"FIRESTORE_EMULATOR_HOST": fs_host, "GOOGLE_CLOUD_PROJECT": proj},
+        label="Stage 2 Python DynamoDB read/write parity",
+    )
+
+
+def _run_ddb_stage2_go(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    table: str,
+    s1_item: dict[str, Any],
+    s2_item: dict[str, Any],
+) -> None:
+    go_core = ctx.repo_path("sdks", "go", "core").resolve()
+    go_ddb = ctx.repo_path("sdks", "go", "awsdynamodb").resolve()
+    qcore = ctx.repo_path("bridges", "pkg", "querycore").resolve()
+    with tempfile.TemporaryDirectory(prefix="e2e-t3-08-go-") as tmp:
+        tmp_path = Path(tmp)
+        (tmp_path / "go.mod").write_text("module ddbpairwise\n\ngo 1.26.0\n", encoding="utf-8")
+        (tmp_path / "go.work").write_text(
+            "go 1.26.0\n\nuse (\n"
+            f"\t{go_core}\n"
+            f"\t{go_ddb}\n"
+            f"\t{qcore}\n"
+            "\t.\n"
+            ")\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "main.go").write_text(
+            "package main\n\n"
+            "import (\n"
+            '\t"context"\n'
+            '\t"encoding/base64"\n'
+            '\t"encoding/json"\n'
+            '\t"fmt"\n'
+            '\t"os"\n'
+            '\t"slices"\n'
+            '\t"github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb"\n'
+            ")\n\n"
+            "func fail(msg string) { fmt.Fprintln(os.Stderr, msg); os.Exit(1) }\n\n"
+            "func main() {\n"
+            "\tvar s1, s2 awsdynamodb.Item\n"
+            '\tif err := json.Unmarshal([]byte(os.Getenv("S1_ITEM_JSON")), &s1); err != nil { fail(err.Error()) }\n'
+            '\tif err := json.Unmarshal([]byte(os.Getenv("S2_ITEM_JSON")), &s2); err != nil { fail(err.Error()) }\n'
+            "\tctx := context.Background()\n"
+            '\tclient, err := awsdynamodb.NewClient(ctx, awsdynamodb.Options{ProjectID: os.Getenv("GOOGLE_CLOUD_PROJECT")})\n'
+            "\tif err != nil { fail(err.Error()) }\n"
+            "\tdefer client.Close()\n"
+            '\tgot, err := client.GetItem(ctx, os.Getenv("DDB_TABLE"), awsdynamodb.Item{"PK": s1["PK"], "SK": s1["SK"]})\n'
+            "\tif err != nil { fail(err.Error()) }\n"
+            "\tif got == nil { fail(\"Go Stage 2 GetItem returned nil\") }\n"
+            '\tfor _, k := range []string{"PK", "SK", "status", "meta.tag", "special$key"} {\n'
+            '\t\tif got[k].S == nil || *got[k].S != *s1[k].S { fail(fmt.Sprintf("Go DDB S mismatch on %s", k)) }\n'
+            "\t}\n"
+            '\tfor _, k := range []string{"big_int", "big_dec"} {\n'
+            '\t\tif got[k].N == nil || *got[k].N != *s1[k].N { fail(fmt.Sprintf("Go DDB N mismatch on %s", k)) }\n'
+            "\t}\n"
+            '\tgotSS := append([]string(nil), got["tags_ss"].SS...); expSS := append([]string(nil), s1["tags_ss"].SS...)\n'
+            "\tslices.Sort(gotSS); slices.Sort(expSS)\n"
+            '\tif !slices.Equal(gotSS, expSS) { fail("Go DDB SS mismatch") }\n'
+            '\tgotNS := append([]string(nil), got["nums_ns"].NS...); expNS := append([]string(nil), s1["nums_ns"].NS...)\n'
+            "\tslices.Sort(gotNS); slices.Sort(expNS)\n"
+            '\tif !slices.Equal(gotNS, expNS) { fail("Go DDB NS mismatch") }\n'
+            '\tvar gotBS, expBS []string\n'
+            '\tfor _, b := range got["bins_bs"].BS { gotBS = append(gotBS, base64.StdEncoding.EncodeToString(b)) }\n'
+            '\tfor _, b := range s1["bins_bs"].BS { expBS = append(expBS, base64.StdEncoding.EncodeToString(b)) }\n'
+            "\tslices.Sort(gotBS); slices.Sort(expBS)\n"
+            '\tif !slices.Equal(gotBS, expBS) { fail("Go DDB BS mismatch") }\n'
+            '\tnm := got["nested.map"].M\n'
+            '\tif nm == nil || nm["k.dot"].S == nil || *nm["k.dot"].S != "dot-val" || nm["n/big"].N == nil || *nm["n/big"].N != "900719925474099312345" || nm["flag$1"].BOOL == nil || !*nm["flag$1"].BOOL {\n'
+            '\t\tfail("Go DDB nested.map mismatch")\n'
+            "\t}\n"
+            '\tif err := client.PutItem(ctx, os.Getenv("DDB_TABLE"), s2, ""); err != nil { fail(err.Error()) }\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        res = ctx.run_cmd(
+            ["go", "run", "."],
+            cwd=tmp_path,
+            env={
+                "GOWORK": str(tmp_path / "go.work"),
+                "GOTOOLCHAIN": "local",
+                "FIRESTORE_EMULATOR_HOST": fs_host,
+                "GOOGLE_CLOUD_PROJECT": proj,
+                "DDB_TABLE": table,
+                "S1_ITEM_JSON": json.dumps(s1_item),
+                "S2_ITEM_JSON": json.dumps(s2_item),
+            },
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(res, 0, "Stage 2 Go DynamoDB read/write parity")
+
+
+def _run_ddb_stage2_ts(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    table: str,
+    s1_item: dict[str, Any],
+    s2_item: dict[str, Any],
+) -> None:
+    ts_root = ctx.repo_path("sdks", "typescript").resolve()
+    ddb_dist = _ensure_ts_pkg_built(ctx, "@cloud-migration-bridges/aws-dynamodb", "aws-dynamodb")
+    snippet = (
+        "import assert from 'node:assert/strict';\n"
+        "import { pathToFileURL } from 'node:url';\n"
+        f"const mod = await import(pathToFileURL({str(ddb_dist)!r}).href);\n"
+        "const s1 = JSON.parse(process.env.S1_ITEM_JSON);\n"
+        "const s2 = JSON.parse(process.env.S2_ITEM_JSON);\n"
+        "const client = new mod.DynamoDBBridgeClient({ projectId: process.env.GOOGLE_CLOUD_PROJECT });\n"
+        "const resp = await client.send(new mod.GetItemCommand({ TableName: process.env.DDB_TABLE, Key: { PK: s1.PK, SK: s1.SK } }));\n"
+        "const got = resp.Item;\n"
+        "assert.ok(got, 'TS Stage 2 GetItem returned no Item');\n"
+        "for (const k of ['PK', 'SK', 'status', 'big_int', 'big_dec', 'meta.tag', 'special$key']) {\n"
+        "  assert.deepEqual(got[k], s1[k], `TS DDB mismatch on ${k}`);\n"
+        "}\n"
+        "assert.deepEqual([...got.tags_ss.SS].sort(), [...s1.tags_ss.SS].sort());\n"
+        "assert.deepEqual([...got.nums_ns.NS].sort(), [...s1.nums_ns.NS].sort());\n"
+        "const normBs = (arr) => arr.map((x) => (typeof x === 'string' ? x : Buffer.from(x).toString('base64'))).sort();\n"
+        "assert.deepEqual(normBs(got.bins_bs.BS), normBs(s1.bins_bs.BS));\n"
+        "assert.deepEqual(got['nested.map'].M, s1['nested.map'].M);\n"
+        "await client.send(new mod.PutItemCommand({ TableName: process.env.DDB_TABLE, Item: s2 }));\n"
+    )
+    res = ctx.run_cmd(
+        ["node", "--input-type=module", "-e", snippet],
+        cwd=ts_root,
+        env={
+            "FIRESTORE_EMULATOR_HOST": fs_host,
+            "GOOGLE_CLOUD_PROJECT": proj,
+            "DDB_TABLE": table,
+            "S1_ITEM_JSON": json.dumps(s1_item),
+            "S2_ITEM_JSON": json.dumps(s2_item),
+        },
+        timeout=max(ctx.timeout, 120.0),
+    )
+    ctx.assert_exit_code(res, 0, "Stage 2 TypeScript DynamoDB read/write parity")
+
+
+def _run_ddb_stage2_java(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    table: str,
+    s1_item: dict[str, Any],
+    s2_item: dict[str, Any],
+) -> None:
+    with tempfile.TemporaryDirectory(prefix="e2e-t3-08-java-") as tmp:
+        tmp_path = Path(tmp)
+        cp = _build_java_module_classpath(ctx, "aws-dynamodb", tmp_path)
+        src = tmp_path / "DdbPairwiseCheck.java"
+        src.write_text(
+            "import io.github.mdhedley.cloudmigrationbridges.aws.dynamodb.DynamoAttributeValue;\n"
+            "import io.github.mdhedley.cloudmigrationbridges.aws.dynamodb.DynamoDbBridgeClient;\n"
+            "import java.nio.charset.StandardCharsets;\n"
+            "import java.util.*;\n\n"
+            "public final class DdbPairwiseCheck {\n"
+            "    private static void eq(Object a, Object b, String msg) {\n"
+            "        if (!Objects.equals(a, b)) throw new AssertionError(msg + \": got=\" + a + \" want=\" + b);\n"
+            "    }\n"
+            "    public static void main(String[] args) throws Exception {\n"
+            "        String table = System.getenv(\"DDB_TABLE\");\n"
+            "        try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()\n"
+            "                .projectId(System.getenv(\"GOOGLE_CLOUD_PROJECT\"))\n"
+            "                .emulatorHost(System.getenv(\"FIRESTORE_EMULATOR_HOST\"))\n"
+            "                .build()) {\n"
+            "            Map<String, DynamoAttributeValue> key = Map.of(\n"
+            "                \"PK\", DynamoAttributeValue.fromS(System.getenv(\"S1_PK\")),\n"
+            "                \"SK\", DynamoAttributeValue.fromS(System.getenv(\"S1_SK\"))\n"
+            "            );\n"
+            "            Map<String, DynamoAttributeValue> got = client.getItem(table, key);\n"
+            "            if (got == null) throw new AssertionError(\"Java Stage 2 getItem returned null\");\n"
+            "            eq(got.get(\"status\").s(), \"OPEN\", \"status\");\n"
+            "            eq(got.get(\"big_int\").n(), \"900719925474099312345678901234567890\", \"big_int\");\n"
+            "            eq(got.get(\"big_dec\").n(), \"12345678901234567890.123456789012345\", \"big_dec\");\n"
+            "            eq(got.get(\"meta.tag\").s(), System.getenv(\"S1_META_TAG\"), \"meta.tag\");\n"
+            "            eq(got.get(\"special$key\").s(), \"dollar/slash\", \"special$key\");\n"
+            "            List<String> gotSs = new ArrayList<>(got.get(\"tags_ss\").ss()); Collections.sort(gotSs);\n"
+            "            eq(gotSs, List.of(\"alpha\", \"beta\", \"tag.dot/slash\"), \"SS\");\n"
+            "            List<String> gotNs = new ArrayList<>(got.get(\"nums_ns\").ns()); Collections.sort(gotNs);\n"
+            "            eq(gotNs, List.of(\"-123.456\", \"42\", \"900719925474099312345\"), \"NS\");\n"
+            "            List<String> gotBs = new ArrayList<>();\n"
+            "            for (byte[] b : got.get(\"bins_bs\").bs()) gotBs.add(new String(b, StandardCharsets.UTF_8));\n"
+            "            Collections.sort(gotBs);\n"
+            "            eq(gotBs, List.of(\"bin-one\", \"bin-two\"), \"BS\");\n"
+            "            Map<String, DynamoAttributeValue> nm = got.get(\"nested.map\").m();\n"
+            "            eq(nm.get(\"k.dot\").s(), \"dot-val\", \"nested.map.k.dot\");\n"
+            "            eq(nm.get(\"n/big\").n(), \"900719925474099312345\", \"nested.map.n/big\");\n"
+            "            eq(nm.get(\"flag$1\").bool(), Boolean.TRUE, \"nested.map.flag$1\");\n\n"
+            "            Map<String, DynamoAttributeValue> s2 = new LinkedHashMap<>();\n"
+            "            s2.put(\"PK\", DynamoAttributeValue.fromS(System.getenv(\"S2_PK\")));\n"
+            "            s2.put(\"SK\", DynamoAttributeValue.fromS(System.getenv(\"S2_SK\")));\n"
+            "            s2.put(\"status\", DynamoAttributeValue.fromS(\"OPEN\"));\n"
+            "            s2.put(\"tags_ss\", DynamoAttributeValue.fromSs(List.of(\"alpha\", \"beta\", \"tag.dot/slash\")));\n"
+            "            s2.put(\"nums_ns\", DynamoAttributeValue.fromNs(List.of(\"-123.456\", \"42\", \"900719925474099312345\")));\n"
+            "            s2.put(\"bins_bs\", DynamoAttributeValue.fromBs(List.of(\"bin-one\".getBytes(StandardCharsets.UTF_8), \"bin-two\".getBytes(StandardCharsets.UTF_8))));\n"
+            "            s2.put(\"big_int\", DynamoAttributeValue.fromN(\"900719925474099312345678901234567890\"));\n"
+            "            s2.put(\"big_dec\", DynamoAttributeValue.fromN(\"12345678901234567890.123456789012345\"));\n"
+            "            s2.put(\"meta.tag\", DynamoAttributeValue.fromS(System.getenv(\"S2_META_TAG\")));\n"
+            "            s2.put(\"special$key\", DynamoAttributeValue.fromS(\"dollar/slash\"));\n"
+            "            Map<String, DynamoAttributeValue> s2Nested = new LinkedHashMap<>();\n"
+            "            s2Nested.put(\"k.dot\", DynamoAttributeValue.fromS(\"dot-val\"));\n"
+            "            s2Nested.put(\"n/big\", DynamoAttributeValue.fromN(\"900719925474099312345\"));\n"
+            "            s2Nested.put(\"flag$1\", DynamoAttributeValue.fromBool(true));\n"
+            "            s2.put(\"nested.map\", DynamoAttributeValue.fromM(s2Nested));\n"
+            "            client.putItem(table, s2);\n"
+            "        }\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        comp = ctx.run_cmd(["javac", "-cp", cp, str(src)], cwd=tmp_path, timeout=max(ctx.timeout, 60.0))
+        ctx.assert_exit_code(comp, 0, "Stage 2 Java DynamoDB snippet javac")
+        run_res = ctx.run_cmd(
+            ["java", "-cp", cp, "DdbPairwiseCheck"],
+            cwd=tmp_path,
+            env={
+                "FIRESTORE_EMULATOR_HOST": fs_host,
+                "GOOGLE_CLOUD_PROJECT": proj,
+                "DDB_TABLE": table,
+                "S1_PK": s1_item["PK"]["S"],
+                "S1_SK": s1_item["SK"]["S"],
+                "S1_META_TAG": s1_item["meta.tag"]["S"],
+                "S2_PK": s2_item["PK"]["S"],
+                "S2_SK": s2_item["SK"]["S"],
+                "S2_META_TAG": s2_item["meta.tag"]["S"],
+            },
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(run_res, 0, "Stage 2 Java DynamoDB read/write parity")
+
+
+def _run_ddb_stage2_dotnet(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    table: str,
+    s1_item: dict[str, Any],
+    s2_item: dict[str, Any],
+) -> None:
+    ddb_csproj = ctx.repo_path(
+        "sdks", "dotnet", "src", "CloudMigrationBridges.Aws.DynamoDb", "CloudMigrationBridges.Aws.DynamoDb.csproj"
+    ).resolve()
+    with tempfile.TemporaryDirectory(prefix="e2e-t3-08-dotnet-") as tmp:
+        tmp_path = Path(tmp)
+        proj_file = tmp_path / "DdbPairwise.csproj"
+        proj_file.write_text(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+            "  <PropertyGroup>\n"
+            "    <OutputType>Exe</OutputType>\n"
+            "    <TargetFramework>net8.0</TargetFramework>\n"
+            "    <ImplicitUsings>enable</ImplicitUsings>\n"
+            "    <Nullable>enable</Nullable>\n"
+            "  </PropertyGroup>\n"
+            "  <ItemGroup>\n"
+            f"    <ProjectReference Include=\"{ddb_csproj}\" />\n"
+            "  </ItemGroup>\n"
+            "</Project>\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "Program.cs").write_text(
+            "using System.Text;\n"
+            "using CloudMigrationBridges.Aws.DynamoDb;\n"
+            "using Google.Api.Gax;\n"
+            "using Google.Cloud.Firestore;\n\n"
+            "void Assert(bool cond, string msg) { if (!cond) throw new InvalidOperationException(msg); }\n\n"
+            "var projectId = Environment.GetEnvironmentVariable(\"GOOGLE_CLOUD_PROJECT\")!;\n"
+            "var table = Environment.GetEnvironmentVariable(\"DDB_TABLE\")!;\n"
+            "var fsDb = new FirestoreDbBuilder\n"
+            "{\n"
+            "    ProjectId = projectId,\n"
+            "    EmulatorDetection = EmulatorDetection.EmulatorOnly,\n"
+            "}.Build();\n"
+            "var client = new DynamoDbBridgeClient(new DynamoDbBridgeOptions { ProjectId = projectId, FirestoreDb = fsDb });\n"
+            "var got = await client.GetItemAsync(table, new Dictionary<string, DynamoAttributeValue>\n"
+            "{\n"
+            "    [\"PK\"] = DynamoAttributeValue.FromS(Environment.GetEnvironmentVariable(\"S1_PK\")!),\n"
+            "    [\"SK\"] = DynamoAttributeValue.FromS(Environment.GetEnvironmentVariable(\"S1_SK\")!),\n"
+            "});\n"
+            "Assert(got is not null, \".NET Stage 2 GetItemAsync returned null\");\n"
+            "Assert(got![\"status\"].S == \"OPEN\", \"status\");\n"
+            "Assert(got[\"big_int\"].N == \"900719925474099312345678901234567890\", \"big_int\");\n"
+            "Assert(got[\"big_dec\"].N == \"12345678901234567890.123456789012345\", \"big_dec\");\n"
+            "Assert(got[\"meta.tag\"].S == Environment.GetEnvironmentVariable(\"S1_META_TAG\"), \"meta.tag\");\n"
+            "Assert(got[\"special$key\"].S == \"dollar/slash\", \"special$key\");\n"
+            "var gotSs = got[\"tags_ss\"].Ss!.OrderBy(x => x, StringComparer.Ordinal).ToArray();\n"
+            "Assert(gotSs.SequenceEqual(new[] { \"alpha\", \"beta\", \"tag.dot/slash\" }), \"SS\");\n"
+            "var gotNs = got[\"nums_ns\"].Ns!.OrderBy(x => x, StringComparer.Ordinal).ToArray();\n"
+            "Assert(gotNs.SequenceEqual(new[] { \"-123.456\", \"42\", \"900719925474099312345\" }), \"NS\");\n"
+            "var gotBs = got[\"bins_bs\"].Bs!.Select(b => Encoding.UTF8.GetString(b)).OrderBy(x => x, StringComparer.Ordinal).ToArray();\n"
+            "Assert(gotBs.SequenceEqual(new[] { \"bin-one\", \"bin-two\" }), \"BS\");\n"
+            "var nm = got[\"nested.map\"].M!;\n"
+            "Assert(nm[\"k.dot\"].S == \"dot-val\" && nm[\"n/big\"].N == \"900719925474099312345\" && nm[\"flag$1\"].Bool == true, \"nested.map\");\n\n"
+            "var s2 = new Dictionary<string, DynamoAttributeValue>\n"
+            "{\n"
+            "    [\"PK\"] = DynamoAttributeValue.FromS(Environment.GetEnvironmentVariable(\"S2_PK\")!),\n"
+            "    [\"SK\"] = DynamoAttributeValue.FromS(Environment.GetEnvironmentVariable(\"S2_SK\")!),\n"
+            "    [\"status\"] = DynamoAttributeValue.FromS(\"OPEN\"),\n"
+            "    [\"tags_ss\"] = DynamoAttributeValue.FromSs(new[] { \"alpha\", \"beta\", \"tag.dot/slash\" }),\n"
+            "    [\"nums_ns\"] = DynamoAttributeValue.FromNs(new[] { \"-123.456\", \"42\", \"900719925474099312345\" }),\n"
+            "    [\"bins_bs\"] = DynamoAttributeValue.FromBs(new[] { Encoding.UTF8.GetBytes(\"bin-one\"), Encoding.UTF8.GetBytes(\"bin-two\") }),\n"
+            "    [\"big_int\"] = DynamoAttributeValue.FromN(\"900719925474099312345678901234567890\"),\n"
+            "    [\"big_dec\"] = DynamoAttributeValue.FromN(\"12345678901234567890.123456789012345\"),\n"
+            "    [\"meta.tag\"] = DynamoAttributeValue.FromS(Environment.GetEnvironmentVariable(\"S2_META_TAG\")!),\n"
+            "    [\"special$key\"] = DynamoAttributeValue.FromS(\"dollar/slash\"),\n"
+            "    [\"nested.map\"] = DynamoAttributeValue.FromM(new Dictionary<string, DynamoAttributeValue>\n"
+            "    {\n"
+            "        [\"k.dot\"] = DynamoAttributeValue.FromS(\"dot-val\"),\n"
+            "        [\"n/big\"] = DynamoAttributeValue.FromN(\"900719925474099312345\"),\n"
+            "        [\"flag$1\"] = DynamoAttributeValue.FromBool(true),\n"
+            "    }),\n"
+            "};\n"
+            "await client.PutItemAsync(table, s2);\n",
+            encoding="utf-8",
+        )
+        res = ctx.run_cmd(
+            ["dotnet", "run", "--project", str(proj_file), "--configuration", "Release", "--nologo"],
+            cwd=tmp_path,
+            env={
+                "FIRESTORE_EMULATOR_HOST": fs_host,
+                "GOOGLE_CLOUD_PROJECT": proj,
+                "DDB_TABLE": table,
+                "S1_PK": s1_item["PK"]["S"],
+                "S1_SK": s1_item["SK"]["S"],
+                "S1_META_TAG": s1_item["meta.tag"]["S"],
+                "S2_PK": s2_item["PK"]["S"],
+                "S2_SK": s2_item["SK"]["S"],
+                "S2_META_TAG": s2_item["meta.tag"]["S"],
+            },
+            timeout=max(ctx.timeout, 180.0),
+        )
+        ctx.assert_exit_code(res, 0, "Stage 2 .NET DynamoDB read/write parity")
+
+
 def _t3_08(ctx: TestContext) -> None:
     run = _run_id()
-    pk = f"t3-biling-{run}"
+    table = _ddb_table(ctx)
+    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
+    fs_host = _emulator_host_port(ctx, "firestore-emulator")
+    s1_item = _build_ddb_pairwise_item(run, prefix="s1")
+
     r_put = ctx.http_request(
         "POST",
         ctx.url("aws-dynamodb", "/"),
         headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "DynamoDB_20120810.PutItem"},
-        body=json.dumps({"TableName": _ddb_table(ctx), "Item": {"PK": {"S": pk}, "SK": {"S": "v1"}, "status": {"S": "OPEN"}}}),
+        body=json.dumps({"TableName": table, "Item": s1_item}),
     )
-    ctx.assert_status(r_put, 200, "Stage 1 DDB PutItem")
+    ctx.assert_status(r_put, 200, "Stage 1 DDB PutItem (sets, big numbers, dotted/special keys)")
     ctx.assert_ddb_crc32(r_put)
 
-    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
     r_fs = ctx.http_request(
         "GET",
-        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_ddb_table(ctx)}?pageSize=1000"),
+        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{table}?pageSize=1000"),
     )
     ctx.assert_status(r_fs, 200, "Direct Firestore Emulator native readback")
     txt = r_fs.text()
-    ctx.assert_in(pk, txt, "Native Firestore document missing Stage 1 item")
+    ctx.assert_in(s1_item["PK"]["S"], txt, "Native Firestore document missing Stage 1 PK value")
     ctx.assert_in('"stringValue": "OPEN"', txt.replace('":"', '": "'), "Expected native Firestore stringValue (BILINGUAL_NATIVE)")
-    ctx.require_dir("sdks", "python")
-    ctx.require_dir("sdks", "go")
+    ctx.assert_in("900719925474099312345678901234567890", txt, "Native Firestore document missing big_int precision")
+
+    runners: list[tuple[str, Callable[[TestContext, str, str, str, dict[str, Any], dict[str, Any]], None]]] = [
+        ("python", _run_ddb_stage2_python),
+        ("go", _run_ddb_stage2_go),
+        ("typescript", _run_ddb_stage2_ts),
+        ("java", _run_ddb_stage2_java),
+        ("dotnet", _run_ddb_stage2_dotnet),
+    ]
+    for lang, runner in runners:
+        s2_item = _build_ddb_pairwise_item(run, prefix=f"s2-{lang}")
+        runner(ctx, fs_host, proj, table, s1_item, s2_item)
+        got = _ddb_stage1_get_item(ctx, table, s2_item, label=f"Stage 2 {lang} -> Stage 1")
+        _assert_ddb_pairwise_item(ctx, got, s2_item, label=f"Stage 2 {lang} -> Stage 1 DDB")
+
+
+def _build_cosmos_pairwise_doc(run: str, prefix: str = "s1") -> tuple[str, dict[str, Any]]:
+    pk = f"{prefix}.tenant/a.b#1~{run}"
+    doc_id = f"{prefix}.doc.a~b-{run}"
+    return pk, {
+        "id": doc_id,
+        "pk": pk,
+        "tier": "gold",
+        "tags": ["alpha", "beta", "tag.dot/slash"],
+        "big_int": 9007199254740991,
+        "big_num_str": "900719925474099312345678901234567890",
+        "price_dec": 12345.6789,
+        "meta.tag": f"cosmos.{prefix}",
+        "special$key": "dollar/slash",
+        "nested.map": {
+            "k.dot": "dot-val",
+            "x/y": 42,
+            "flag$1": True,
+        },
+    }
+
+
+def _assert_cosmos_pairwise_doc(
+    ctx: TestContext,
+    actual: dict[str, Any],
+    expected: dict[str, Any],
+    label: str,
+) -> None:
+    for k in ("id", "pk", "tier", "tags", "big_int", "big_num_str", "meta.tag", "special$key"):
+        ctx.assert_eq(actual.get(k), expected[k], f"{label} field {k!r}")
+    ctx.assert_true(
+        abs(float(actual.get("price_dec", 0.0)) - float(expected["price_dec"])) < 1e-6,
+        f"{label} price_dec mismatch: {actual.get('price_dec')!r} != {expected['price_dec']!r}",
+    )
+    actual_nested = _as_dict(actual.get("nested.map"))
+    for nk, nv in expected["nested.map"].items():
+        ctx.assert_eq(actual_nested.get(nk), nv, f"{label} nested.map[{nk!r}]")
+
+
+def _cosmos_stage1_read_doc(
+    ctx: TestContext,
+    db: str,
+    coll: str,
+    pk: str,
+    doc_id: str,
+    label: str,
+) -> dict[str, Any]:
+    r_get = ctx.http_request(
+        "GET",
+        ctx.url("azure-cosmos-nosql", f"/dbs/{db}/colls/{coll}/docs/{urllib.parse.quote(doc_id, safe='')}"),
+        headers={
+            "x-ms-version": "2020-07-15",
+            "x-ms-date": _rfc1123_now(),
+            "x-ms-documentdb-partitionkey": json.dumps([pk]),
+        },
+    )
+    ctx.assert_status(r_get, 200, f"Stage 1 Cosmos read ({label})")
+    return r_get.json_dict()
+
+
+def _run_cosmos_stage2_python(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    db: str,
+    coll: str,
+    s1_pk: str,
+    s1_doc: dict[str, Any],
+    s2_pk: str,
+    s2_doc: dict[str, Any],
+) -> None:
+    snippet = (
+        "import json\n"
+        "from cloud_migration_bridges.azure.cosmos import GcpCosmosClient\n"
+        f"s1 = json.loads({json.dumps(s1_doc)!r})\n"
+        f"s2 = json.loads({json.dumps(s2_doc)!r})\n"
+        f"client = GcpCosmosClient(project_id={proj!r}, emulator_host={fs_host!r})\n"
+        f"container = client.get_database_client({db!r}).get_container_client({coll!r})\n"
+        f"got = container.read_item(s1['id'], partition_key={s1_pk!r})\n"
+        "for k in ('id', 'pk', 'tier', 'tags', 'big_int', 'big_num_str', 'meta.tag', 'special$key', 'nested.map'):\n"
+        "    assert got.get(k) == s1[k], f'Python Cosmos mismatch on {k}: {got.get(k)!r} != {s1[k]!r}'\n"
+        "assert abs(float(got['price_dec']) - float(s1['price_dec'])) < 1e-6\n"
+        f"container.create_item(s2, partition_key={s2_pk!r})\n"
+    )
+    _run_py_stage2_snippet(
+        ctx,
+        snippet,
+        env={"FIRESTORE_EMULATOR_HOST": fs_host, "GOOGLE_CLOUD_PROJECT": proj},
+        label="Stage 2 Python Cosmos read/write parity",
+    )
+
+
+def _run_cosmos_stage2_go(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    db: str,
+    coll: str,
+    s1_pk: str,
+    s1_doc: dict[str, Any],
+    s2_pk: str,
+    s2_doc: dict[str, Any],
+) -> None:
+    go_core = ctx.repo_path("sdks", "go", "core").resolve()
+    go_cos = ctx.repo_path("sdks", "go", "azcosmos").resolve()
+    qcore = ctx.repo_path("bridges", "pkg", "querycore").resolve()
+    with tempfile.TemporaryDirectory(prefix="e2e-t3-09-go-") as tmp:
+        tmp_path = Path(tmp)
+        (tmp_path / "go.mod").write_text("module cosmospairwise\n\ngo 1.26.0\n", encoding="utf-8")
+        (tmp_path / "go.work").write_text(
+            "go 1.26.0\n\nuse (\n"
+            f"\t{go_core}\n"
+            f"\t{go_cos}\n"
+            f"\t{qcore}\n"
+            "\t.\n"
+            ")\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "main.go").write_text(
+            "package main\n\n"
+            "import (\n"
+            '\t"bytes"\n'
+            '\t"context"\n'
+            '\t"encoding/json"\n'
+            '\t"fmt"\n'
+            '\t"math"\n'
+            '\t"os"\n'
+            '\t"github.com/mdhedley/cloud-migration-bridges/sdks/go/azcosmos"\n'
+            ")\n\n"
+            "func fail(msg string) { fmt.Fprintln(os.Stderr, msg); os.Exit(1) }\n\n"
+            "func decodeDoc(raw string) map[string]any {\n"
+            "\tdec := json.NewDecoder(bytes.NewBufferString(raw))\n"
+            "\tdec.UseNumber()\n"
+            "\tvar out map[string]any\n"
+            "\tif err := dec.Decode(&out); err != nil { fail(err.Error()) }\n"
+            "\tif bi, ok := out[\"big_int\"].(json.Number); ok {\n"
+            "\t\tif v, err := bi.Int64(); err == nil { out[\"big_int\"] = v }\n"
+            "\t}\n"
+            "\tif pd, ok := out[\"price_dec\"].(json.Number); ok {\n"
+            "\t\tif v, err := pd.Float64(); err == nil { out[\"price_dec\"] = v }\n"
+            "\t}\n"
+            "\tif nm, ok := out[\"nested.map\"].(map[string]any); ok {\n"
+            "\t\tif xy, ok := nm[\"x/y\"].(json.Number); ok {\n"
+            "\t\t\tif v, err := xy.Int64(); err == nil { nm[\"x/y\"] = v }\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\treturn out\n"
+            "}\n\n"
+            "func toInt64(v any) (int64, bool) {\n"
+            "\tswitch x := v.(type) {\n"
+            "\tcase int64: return x, true\n"
+            "\tcase int: return int64(x), true\n"
+            "\tcase float64: return int64(x), true\n"
+            "\tdefault: return 0, false\n"
+            "\t}\n"
+            "}\n\n"
+            "func main() {\n"
+            '\ts1 := decodeDoc(os.Getenv("S1_DOC_JSON"))\n'
+            '\ts2 := decodeDoc(os.Getenv("S2_DOC_JSON"))\n'
+            "\tctx := context.Background()\n"
+            '\tclient, err := azcosmos.NewClient(ctx, azcosmos.ClientOptions{ProjectID: os.Getenv("GOOGLE_CLOUD_PROJECT")})\n'
+            "\tif err != nil { fail(err.Error()) }\n"
+            "\tdefer client.Close()\n"
+            '\tcont := client.Database(os.Getenv("COSMOS_DB")).Container(os.Getenv("COSMOS_COLL"))\n'
+            '\tgot, err := cont.ReadItem(ctx, os.Getenv("S1_PK"), s1["id"].(string))\n'
+            "\tif err != nil { fail(err.Error()) }\n"
+            '\tfor _, k := range []string{"id", "pk", "tier", "big_num_str", "meta.tag", "special$key"} {\n'
+            '\t\tif got[k] != s1[k] { fail(fmt.Sprintf("Go Cosmos mismatch on %s: %v != %v", k, got[k], s1[k])) }\n'
+            "\t}\n"
+            '\tbi, ok := toInt64(got["big_int"])\n'
+            '\tif !ok || bi != 9007199254740991 { fail(fmt.Sprintf("Go Cosmos big_int mismatch: %v", got["big_int"])) }\n'
+            '\tpd, ok := got["price_dec"].(float64)\n'
+            '\tif !ok || math.Abs(pd-12345.6789) > 1e-6 { fail(fmt.Sprintf("Go Cosmos price_dec mismatch: %v", got["price_dec"])) }\n'
+            '\ttags, ok := got["tags"].([]any)\n'
+            '\tif !ok || len(tags) != 3 || tags[0] != "alpha" || tags[2] != "tag.dot/slash" { fail("Go Cosmos tags mismatch") }\n'
+            '\tnm, ok := got["nested.map"].(map[string]any)\n'
+            '\txy, xyOk := toInt64(nm["x/y"])\n'
+            '\tif !ok || nm["k.dot"] != "dot-val" || !xyOk || xy != 42 || nm["flag$1"] != true { fail("Go Cosmos nested.map mismatch") }\n'
+            '\tif _, err := cont.CreateItem(ctx, os.Getenv("S2_PK"), s2); err != nil { fail(err.Error()) }\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        res = ctx.run_cmd(
+            ["go", "run", "."],
+            cwd=tmp_path,
+            env={
+                "GOWORK": str(tmp_path / "go.work"),
+                "GOTOOLCHAIN": "local",
+                "FIRESTORE_EMULATOR_HOST": fs_host,
+                "GOOGLE_CLOUD_PROJECT": proj,
+                "COSMOS_DB": db,
+                "COSMOS_COLL": coll,
+                "S1_PK": s1_pk,
+                "S2_PK": s2_pk,
+                "S1_DOC_JSON": json.dumps(s1_doc),
+                "S2_DOC_JSON": json.dumps(s2_doc),
+            },
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(res, 0, "Stage 2 Go Cosmos read/write parity")
+
+
+def _run_cosmos_stage2_ts(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    db: str,
+    coll: str,
+    s1_pk: str,
+    s1_doc: dict[str, Any],
+    s2_pk: str,
+    s2_doc: dict[str, Any],
+) -> None:
+    ts_root = ctx.repo_path("sdks", "typescript").resolve()
+    cos_dist = _ensure_ts_pkg_built(ctx, "@cloud-migration-bridges/azure-cosmos-nosql", "azure-cosmos-nosql")
+    snippet = (
+        "import assert from 'node:assert/strict';\n"
+        "import { pathToFileURL } from 'node:url';\n"
+        f"const mod = await import(pathToFileURL({str(cos_dist)!r}).href);\n"
+        "const s1 = JSON.parse(process.env.S1_DOC_JSON);\n"
+        "const s2 = JSON.parse(process.env.S2_DOC_JSON);\n"
+        "const client = new mod.GcpCosmosClient({ projectId: process.env.GOOGLE_CLOUD_PROJECT });\n"
+        "const container = client.database(process.env.COSMOS_DB).container(process.env.COSMOS_COLL);\n"
+        "const { resource: got } = await container.item(s1.id, process.env.S1_PK).read();\n"
+        "for (const k of ['id', 'pk', 'tier', 'tags', 'big_int', 'big_num_str', 'meta.tag', 'special$key', 'nested.map']) {\n"
+        "  assert.deepEqual(got[k], s1[k], `TS Cosmos mismatch on ${k}`);\n"
+        "}\n"
+        "assert.ok(Math.abs(Number(got.price_dec) - Number(s1.price_dec)) < 1e-6);\n"
+        "await container.items.create(s2, process.env.S2_PK);\n"
+    )
+    res = ctx.run_cmd(
+        ["node", "--input-type=module", "-e", snippet],
+        cwd=ts_root,
+        env={
+            "FIRESTORE_EMULATOR_HOST": fs_host,
+            "GOOGLE_CLOUD_PROJECT": proj,
+            "COSMOS_DB": db,
+            "COSMOS_COLL": coll,
+            "S1_PK": s1_pk,
+            "S2_PK": s2_pk,
+            "S1_DOC_JSON": json.dumps(s1_doc),
+            "S2_DOC_JSON": json.dumps(s2_doc),
+        },
+        timeout=max(ctx.timeout, 120.0),
+    )
+    ctx.assert_exit_code(res, 0, "Stage 2 TypeScript Cosmos read/write parity")
+
+
+def _run_cosmos_stage2_java(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    db: str,
+    coll: str,
+    s1_pk: str,
+    s1_doc: dict[str, Any],
+    s2_pk: str,
+    s2_doc: dict[str, Any],
+) -> None:
+    with tempfile.TemporaryDirectory(prefix="e2e-t3-09-java-") as tmp:
+        tmp_path = Path(tmp)
+        cp = _build_java_module_classpath(ctx, "azure-cosmos-nosql", tmp_path)
+        src = tmp_path / "CosmosPairwiseCheck.java"
+        src.write_text(
+            "import io.github.mdhedley.cloudmigrationbridges.azure.cosmos.CosmosBridgeClient;\n"
+            "import java.util.*;\n\n"
+            "public final class CosmosPairwiseCheck {\n"
+            "    private static void eq(Object a, Object b, String msg) {\n"
+            "        if (!Objects.equals(a, b)) throw new AssertionError(msg + \": got=\" + a + \" want=\" + b);\n"
+            "    }\n"
+            "    @SuppressWarnings(\"unchecked\")\n"
+            "    public static void main(String[] args) throws Exception {\n"
+            "        try (CosmosBridgeClient client = CosmosBridgeClient.builder()\n"
+            "                .projectId(System.getenv(\"GOOGLE_CLOUD_PROJECT\"))\n"
+            "                .emulatorHost(System.getenv(\"FIRESTORE_EMULATOR_HOST\"))\n"
+            "                .build()) {\n"
+            "            var cont = client.getDatabase(System.getenv(\"COSMOS_DB\")).getContainer(System.getenv(\"COSMOS_COLL\"));\n"
+            "            Map<String, Object> got = cont.readItem(System.getenv(\"S1_ID\"), System.getenv(\"S1_PK\"));\n"
+            "            eq(got.get(\"id\"), System.getenv(\"S1_ID\"), \"id\");\n"
+            "            eq(got.get(\"pk\"), System.getenv(\"S1_PK\"), \"pk\");\n"
+            "            eq(got.get(\"tier\"), \"gold\", \"tier\");\n"
+            "            eq(got.get(\"tags\"), List.of(\"alpha\", \"beta\", \"tag.dot/slash\"), \"tags\");\n"
+            "            eq(((Number) got.get(\"big_int\")).longValue(), 9007199254740991L, \"big_int\");\n"
+            "            eq(got.get(\"big_num_str\"), \"900719925474099312345678901234567890\", \"big_num_str\");\n"
+            "            if (Math.abs(((Number) got.get(\"price_dec\")).doubleValue() - 12345.6789) > 1e-6) {\n"
+            "                throw new AssertionError(\"price_dec mismatch: \" + got.get(\"price_dec\"));\n"
+            "            }\n"
+            "            eq(got.get(\"meta.tag\"), System.getenv(\"S1_META_TAG\"), \"meta.tag\");\n"
+            "            eq(got.get(\"special$key\"), \"dollar/slash\", \"special$key\");\n"
+            "            Map<String, Object> nm = (Map<String, Object>) got.get(\"nested.map\");\n"
+            "            eq(nm.get(\"k.dot\"), \"dot-val\", \"nested.map.k.dot\");\n"
+            "            eq(((Number) nm.get(\"x/y\")).longValue(), 42L, \"nested.map.x/y\");\n"
+            "            eq(nm.get(\"flag$1\"), Boolean.TRUE, \"nested.map.flag$1\");\n\n"
+            "            Map<String, Object> s2 = new LinkedHashMap<>();\n"
+            "            s2.put(\"id\", System.getenv(\"S2_ID\"));\n"
+            "            s2.put(\"pk\", System.getenv(\"S2_PK\"));\n"
+            "            s2.put(\"tier\", \"gold\");\n"
+            "            s2.put(\"tags\", List.of(\"alpha\", \"beta\", \"tag.dot/slash\"));\n"
+            "            s2.put(\"big_int\", 9007199254740991L);\n"
+            "            s2.put(\"big_num_str\", \"900719925474099312345678901234567890\");\n"
+            "            s2.put(\"price_dec\", 12345.6789);\n"
+            "            s2.put(\"meta.tag\", System.getenv(\"S2_META_TAG\"));\n"
+            "            s2.put(\"special$key\", \"dollar/slash\");\n"
+            "            Map<String, Object> s2Nested = new LinkedHashMap<>();\n"
+            "            s2Nested.put(\"k.dot\", \"dot-val\");\n"
+            "            s2Nested.put(\"x/y\", 42L);\n"
+            "            s2Nested.put(\"flag$1\", Boolean.TRUE);\n"
+            "            s2.put(\"nested.map\", s2Nested);\n"
+            "            cont.createItem(s2, System.getenv(\"S2_PK\"));\n"
+            "        }\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        comp = ctx.run_cmd(["javac", "-cp", cp, str(src)], cwd=tmp_path, timeout=max(ctx.timeout, 60.0))
+        ctx.assert_exit_code(comp, 0, "Stage 2 Java Cosmos snippet javac")
+        run_res = ctx.run_cmd(
+            ["java", "-cp", cp, "CosmosPairwiseCheck"],
+            cwd=tmp_path,
+            env={
+                "FIRESTORE_EMULATOR_HOST": fs_host,
+                "GOOGLE_CLOUD_PROJECT": proj,
+                "COSMOS_DB": db,
+                "COSMOS_COLL": coll,
+                "S1_PK": s1_pk,
+                "S1_ID": s1_doc["id"],
+                "S1_META_TAG": s1_doc["meta.tag"],
+                "S2_PK": s2_pk,
+                "S2_ID": s2_doc["id"],
+                "S2_META_TAG": s2_doc["meta.tag"],
+            },
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(run_res, 0, "Stage 2 Java Cosmos read/write parity")
+
+
+def _run_cosmos_stage2_dotnet(
+    ctx: TestContext,
+    fs_host: str,
+    proj: str,
+    db: str,
+    coll: str,
+    s1_pk: str,
+    s1_doc: dict[str, Any],
+    s2_pk: str,
+    s2_doc: dict[str, Any],
+) -> None:
+    cos_csproj = ctx.repo_path(
+        "sdks", "dotnet", "src", "CloudMigrationBridges.Azure.Cosmos", "CloudMigrationBridges.Azure.Cosmos.csproj"
+    ).resolve()
+    with tempfile.TemporaryDirectory(prefix="e2e-t3-09-dotnet-") as tmp:
+        tmp_path = Path(tmp)
+        proj_file = tmp_path / "CosmosPairwise.csproj"
+        proj_file.write_text(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+            "  <PropertyGroup>\n"
+            "    <OutputType>Exe</OutputType>\n"
+            "    <TargetFramework>net8.0</TargetFramework>\n"
+            "    <ImplicitUsings>enable</ImplicitUsings>\n"
+            "    <Nullable>enable</Nullable>\n"
+            "  </PropertyGroup>\n"
+            "  <ItemGroup>\n"
+            f"    <ProjectReference Include=\"{cos_csproj}\" />\n"
+            "  </ItemGroup>\n"
+            "</Project>\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "Program.cs").write_text(
+            "using CloudMigrationBridges.Azure.Cosmos;\n"
+            "using Google.Api.Gax;\n"
+            "using Google.Cloud.Firestore;\n\n"
+            "void Assert(bool cond, string msg) { if (!cond) throw new InvalidOperationException(msg); }\n\n"
+            "var projectId = Environment.GetEnvironmentVariable(\"GOOGLE_CLOUD_PROJECT\")!;\n"
+            "var db = Environment.GetEnvironmentVariable(\"COSMOS_DB\")!;\n"
+            "var coll = Environment.GetEnvironmentVariable(\"COSMOS_COLL\")!;\n"
+            "var fsDb = new FirestoreDbBuilder\n"
+            "{\n"
+            "    ProjectId = projectId,\n"
+            "    EmulatorDetection = EmulatorDetection.EmulatorOnly,\n"
+            "}.Build();\n"
+            "var client = new CosmosBridgeClient(new CosmosBridgeOptions { ProjectId = projectId, FirestoreDb = fsDb });\n"
+            "var cont = client.GetDatabase(db).GetContainer(coll);\n"
+            "var got = await cont.ReadItemAsync(Environment.GetEnvironmentVariable(\"S1_ID\")!, Environment.GetEnvironmentVariable(\"S1_PK\")!);\n"
+            "Assert(Equals(got[\"id\"], Environment.GetEnvironmentVariable(\"S1_ID\")), \"id\");\n"
+            "Assert(Equals(got[\"pk\"], Environment.GetEnvironmentVariable(\"S1_PK\")), \"pk\");\n"
+            "Assert(Equals(got[\"tier\"], \"gold\"), \"tier\");\n"
+            "Assert(Convert.ToInt64(got[\"big_int\"]) == 9007199254740991L, \"big_int\");\n"
+            "Assert(Equals(got[\"big_num_str\"], \"900719925474099312345678901234567890\"), \"big_num_str\");\n"
+            "Assert(Math.Abs(Convert.ToDouble(got[\"price_dec\"]) - 12345.6789) < 1e-6, \"price_dec\");\n"
+            "Assert(Equals(got[\"meta.tag\"], Environment.GetEnvironmentVariable(\"S1_META_TAG\")), \"meta.tag\");\n"
+            "Assert(Equals(got[\"special$key\"], \"dollar/slash\"), \"special$key\");\n"
+            "var tags = ((IEnumerable<object?>)got[\"tags\"]!).Select(x => x?.ToString()).ToArray();\n"
+            "Assert(tags.SequenceEqual(new[] { \"alpha\", \"beta\", \"tag.dot/slash\" }), \"tags\");\n"
+            "var nm = (IDictionary<string, object?>)got[\"nested.map\"]!;\n"
+            "Assert(Equals(nm[\"k.dot\"], \"dot-val\") && Convert.ToInt64(nm[\"x/y\"]) == 42L && Equals(nm[\"flag$1\"], true), \"nested.map\");\n\n"
+            "var s2 = new Dictionary<string, object?>\n"
+            "{\n"
+            "    [\"id\"] = Environment.GetEnvironmentVariable(\"S2_ID\")!,\n"
+            "    [\"pk\"] = Environment.GetEnvironmentVariable(\"S2_PK\")!,\n"
+            "    [\"tier\"] = \"gold\",\n"
+            "    [\"tags\"] = new List<object?> { \"alpha\", \"beta\", \"tag.dot/slash\" },\n"
+            "    [\"big_int\"] = 9007199254740991L,\n"
+            "    [\"big_num_str\"] = \"900719925474099312345678901234567890\",\n"
+            "    [\"price_dec\"] = 12345.6789,\n"
+            "    [\"meta.tag\"] = Environment.GetEnvironmentVariable(\"S2_META_TAG\")!,\n"
+            "    [\"special$key\"] = \"dollar/slash\",\n"
+            "    [\"nested.map\"] = new Dictionary<string, object?>\n"
+            "    {\n"
+            "        [\"k.dot\"] = \"dot-val\",\n"
+            "        [\"x/y\"] = 42L,\n"
+            "        [\"flag$1\"] = true,\n"
+            "    },\n"
+            "};\n"
+            "await cont.CreateItemAsync(s2, Environment.GetEnvironmentVariable(\"S2_PK\")!);\n",
+            encoding="utf-8",
+        )
+        res = ctx.run_cmd(
+            ["dotnet", "run", "--project", str(proj_file), "--configuration", "Release", "--nologo"],
+            cwd=tmp_path,
+            env={
+                "FIRESTORE_EMULATOR_HOST": fs_host,
+                "GOOGLE_CLOUD_PROJECT": proj,
+                "COSMOS_DB": db,
+                "COSMOS_COLL": coll,
+                "S1_PK": s1_pk,
+                "S1_ID": s1_doc["id"],
+                "S1_META_TAG": s1_doc["meta.tag"],
+                "S2_PK": s2_pk,
+                "S2_ID": s2_doc["id"],
+                "S2_META_TAG": s2_doc["meta.tag"],
+            },
+            timeout=max(ctx.timeout, 180.0),
+        )
+        ctx.assert_exit_code(res, 0, "Stage 2 .NET Cosmos read/write parity")
 
 
 def _t3_09(ctx: TestContext) -> None:
     run = _run_id()
-    doc_id = f"t3-09-{run}"
+    db = _cosmos_db(ctx)
+    coll = _cosmos_coll(ctx)
+    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
+    fs_host = _emulator_host_port(ctx, "firestore-emulator")
+    s1_pk, s1_doc = _build_cosmos_pairwise_doc(run, prefix="s1")
+
     r = ctx.http_request(
         "POST",
-        ctx.url("azure-cosmos-nosql", f"/dbs/{_cosmos_db(ctx)}/colls/{_cosmos_coll(ctx)}/docs"),
+        ctx.url("azure-cosmos-nosql", f"/dbs/{db}/colls/{coll}/docs"),
         headers={
             "Content-Type": "application/json",
             "x-ms-version": "2020-07-15",
             "x-ms-date": _rfc1123_now(),
-            "x-ms-documentdb-partitionkey": json.dumps([doc_id]),
+            "x-ms-documentdb-partitionkey": json.dumps([s1_pk]),
         },
-        body=json.dumps({"id": doc_id, "pk": doc_id, "tier": "gold"}),
+        body=json.dumps(s1_doc),
     )
-    ctx.assert_status(r, 201, "Stage 1 Cosmos create")
-    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
+    ctx.assert_status(r, 201, "Stage 1 Cosmos create (collections, big numbers, dotted/special keys)")
+
     r_fs = ctx.http_request(
         "GET",
-        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{_cosmos_coll(ctx)}?pageSize=1000"),
+        ctx.url("firestore-emulator", f"/v1/projects/{proj}/databases/(default)/documents/{coll}?pageSize=1000"),
     )
     ctx.assert_status(r_fs, 200, "Direct Firestore Emulator Cosmos readback")
-    ctx.assert_in(doc_id, r_fs.text(), "Cosmos doc must exist natively in Firestore Emulator")
-    ctx.require_dir("sdks", "typescript")
+    txt = r_fs.text()
+    ctx.assert_in(s1_doc["id"], txt, "Cosmos doc must exist natively in Firestore Emulator")
+    ctx.assert_in("9007199254740991", txt, "Cosmos native Firestore doc missing big_int")
+
+    runners: list[
+        tuple[str, Callable[[TestContext, str, str, str, str, str, dict[str, Any], str, dict[str, Any]], None]]
+    ] = [
+        ("python", _run_cosmos_stage2_python),
+        ("go", _run_cosmos_stage2_go),
+        ("typescript", _run_cosmos_stage2_ts),
+        ("java", _run_cosmos_stage2_java),
+        ("dotnet", _run_cosmos_stage2_dotnet),
+    ]
+    for lang, runner in runners:
+        s2_pk, s2_doc = _build_cosmos_pairwise_doc(run, prefix=f"s2-{lang}")
+        runner(ctx, fs_host, proj, db, coll, s1_pk, s1_doc, s2_pk, s2_doc)
+        got = _cosmos_stage1_read_doc(ctx, db, coll, s2_pk, s2_doc["id"], label=f"Stage 2 {lang} -> Stage 1")
+        _assert_cosmos_pairwise_doc(ctx, got, s2_doc, label=f"Stage 2 {lang} -> Stage 1 Cosmos")
 
 
 def _t3_10(ctx: TestContext) -> None:
     run = _run_id()
-    q_url = ctx.url("aws-sqs-sns", f"/000000000000/{ctx.env.get('E2E_SQS_QUEUE', 'e2e-orders')}")
+    q_name = ctx.env.get("E2E_SQS_QUEUE", "e2e-orders")
+    q_url = ctx.url("aws-sqs-sns", f"/000000000000/{q_name}")
     user_attrs = {"orderType": {"DataType": "String", "StringValue": f"express-{run}"}}
     r = ctx.http_request(
         "POST",
@@ -641,7 +1636,76 @@ def _t3_10(ctx: TestContext) -> None:
     proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
     r_ps = ctx.http_request("GET", ctx.url("pubsub-emulator", f"/v1/projects/{proj}/topics"))
     ctx.assert_status(r_ps, 200, "Pub/Sub Emulator topic listing")
-    ctx.require_dir("sdks")
+
+    ps_host = _emulator_host_port(ctx, "pubsub-emulator")
+    s2_body = f"s2-msg-{run}"
+    s2_attrs = {
+        "orderType": {"DataType": "String", "StringValue": f"s2-express-{run}"},
+        "meta.dot": {"DataType": "String", "StringValue": "v1/a"},
+    }
+    expected_s2_attr_md5 = wire.sqs_md5_attributes(s2_attrs)
+    expected_s2_body_md5 = wire.sqs_md5_body(s2_body)
+    snippet = (
+        "import json\n"
+        "from cloud_migration_bridges.core import AuditActor\n"
+        "from cloud_migration_bridges.aws.sqs_sns import SQSBridgeClient\n"
+        f"attrs = json.loads({json.dumps(s2_attrs)!r})\n"
+        f"client = SQSBridgeClient(project_id={proj!r}, bound_audit_actor=AuditActor(actor='t3-stage2-sqs@corp.com'))\n"
+        f"resp = client.send_message(QueueUrl={q_url!r}, MessageBody={s2_body!r}, MessageAttributes=attrs)\n"
+        f"assert resp['MD5OfMessageBody'] == {expected_s2_body_md5!r}, resp\n"
+        f"assert resp['MD5OfMessageAttributes'] == {expected_s2_attr_md5!r}, resp\n"
+    )
+    _run_py_stage2_snippet(
+        ctx,
+        snippet,
+        env={"PUBSUB_EMULATOR_HOST": ps_host, "GOOGLE_CLOUD_PROJECT": proj},
+        label="Stage 2 Python SQS SendMessage parity",
+    )
+
+    deadline = time.monotonic() + 15.0
+    matched_msg: dict[str, Any] | None = None
+    while time.monotonic() < deadline and matched_msg is None:
+        r_recv = ctx.http_request(
+            "POST",
+            ctx.url("aws-sqs-sns", "/"),
+            headers={
+                "Content-Type": "application/x-amz-json-1.0",
+                "X-Amz-Target": "AmazonSQS.ReceiveMessage",
+            },
+            body=json.dumps(
+                {
+                    "QueueUrl": q_url,
+                    "MaxNumberOfMessages": 10,
+                    "WaitTimeSeconds": 1,
+                    "MessageAttributeNames": ["All"],
+                }
+            ),
+        )
+        ctx.assert_status(r_recv, 200, "Stage 1 SQS ReceiveMessage for Stage 2 message")
+        for m in _as_list(r_recv.json_dict().get("Messages")):
+            md = _as_dict(m)
+            if md.get("Body") == s2_body:
+                matched_msg = md
+                break
+        if matched_msg is None:
+            time.sleep(0.25)
+
+    ctx.assert_true(matched_msg is not None, f"Stage 1 SQS ReceiveMessage did not receive Stage 2 message {s2_body!r}")
+    assert matched_msg is not None
+    ctx.assert_eq(matched_msg.get("MD5OfBody"), expected_s2_body_md5, "Stage 2 -> Stage 1 SQS MD5OfBody")
+    got_attrs = _as_dict(matched_msg.get("MessageAttributes"))
+    ctx.assert_eq(_as_dict(got_attrs.get("orderType")).get("StringValue"), f"s2-express-{run}", "Stage 2 -> Stage 1 orderType attr")
+    ctx.assert_eq(_as_dict(got_attrs.get("meta.dot")).get("StringValue"), "v1/a", "Stage 2 -> Stage 1 meta.dot attr")
+    rh = str(matched_msg.get("ReceiptHandle") or "")
+    if rh:
+        _safe_cleanup(
+            lambda: ctx.http_request(
+                "POST",
+                ctx.url("aws-sqs-sns", "/"),
+                headers={"Content-Type": "application/x-amz-json-1.0", "X-Amz-Target": "AmazonSQS.DeleteMessage"},
+                body=json.dumps({"QueueUrl": q_url, "ReceiptHandle": rh}),
+            )
+        )
 
 
 def _t3_11(ctx: TestContext) -> None:
@@ -676,6 +1740,35 @@ def _t3_11(ctx: TestContext) -> None:
     )
     ctx.assert_status(r_gcs, 200, "Direct GCS Emulator readback")
     ctx.assert_eq(wire.sha256_hex(r_gcs.body), wire.sha256_hex(payload), "GCS Emulator native SHA-256 matches S3")
+
+    gcs_url = _emulator_http_url(ctx, "gcs-emulator")
+    proj = ctx.env.get("GCP_PROJECT_ID", "demo-cloud-migration-bridges")
+    s2_key = f"dir.a/t3-11-s2-{run}.bin"
+    s2_payload = f"stage2-s3-payload-{run}-".encode("ascii") * 64
+    s2_crc32c = wire.s3_crc32c_b64(s2_payload)
+    s1_sha256 = wire.sha256_hex(payload)
+    snippet = (
+        "import hashlib\n"
+        "from google.auth.credentials import AnonymousCredentials\n"
+        "from google.cloud import storage\n"
+        "from cloud_migration_bridges.aws.s3 import S3Client\n"
+        f"gcs = storage.Client(project={proj!r}, credentials=AnonymousCredentials(), client_options={{'api_endpoint': {gcs_url!r}}})\n"
+        "s3 = S3Client(gcs)\n"
+        f"got = s3.get_object(Bucket={bkt!r}, Key={key!r})\n"
+        f"assert hashlib.sha256(got['Body']).hexdigest() == {s1_sha256!r}, 'Stage 2 S3 readback SHA-256 mismatch'\n"
+        f"put_resp = s3.put_object(Bucket={bkt!r}, Key={s2_key!r}, Body={s2_payload!r}, ChecksumAlgorithm='CRC32C')\n"
+        f"assert put_resp['ChecksumCRC32C'] == {s2_crc32c!r}, put_resp\n"
+    )
+    _run_py_stage2_snippet(
+        ctx,
+        snippet,
+        env={"STORAGE_EMULATOR_HOST": gcs_url, "GOOGLE_CLOUD_PROJECT": proj},
+        label="Stage 2 Python S3 read/write parity",
+    )
+
+    r_s1_read_s2 = ctx.http_request("GET", ctx.url("aws-s3-advanced", f"/{bkt}/{s2_key}"))
+    ctx.assert_status(r_s1_read_s2, 200, "Stage 1 S3 GetObject for Stage 2 object")
+    ctx.assert_eq(wire.sha256_hex(r_s1_read_s2.body), wire.sha256_hex(s2_payload), "Stage 2 -> Stage 1 S3 SHA-256")
 
 
 def _t3_12(ctx: TestContext) -> None:

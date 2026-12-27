@@ -1,18 +1,24 @@
 # `github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv`
 
-> **Maturity: Preview** — `Client` currently implements **only** `PutObject` and `ValidateMultipartParts` alongside checksum and `aws-chunked` helpers. `GetObject`, `DeleteObject`, `DeleteObjects`, `ListObjectsV2`, `GetBucketTagging`, and multipart upload execution (`CreateMultipartUpload`/`UploadPart`/`CompleteMultipartUpload`) are **not yet wrapped** in Go — use `client.Native()` (`*storage.Client`) or the Stage 1 Go `aws-s3-advanced` sidecar for full S3 object operations.
+> **Maturity: GA** (`v0.5.x`) — `Client` implements full S3 object, bucket tagging, listing, batch delete, range read, and 32-ary multipart upload execution against Google Cloud Storage (`*storage.Client`), with `.Native()` as the Stage 3 escape hatch.
 
-Pure-Go Stage 2 **preview** AWS S3 advanced checksum, `aws-chunked` decoding, and multipart validation wrapper around Google Cloud Storage (`*storage.Client` from `cloud.google.com/go/storage`).
+Pure-Go Stage 2 **GA** AWS S3 advanced wrapper around Google Cloud Storage (`*storage.Client` from `cloud.google.com/go/storage`).
 
 - **Repository:** [`https://github.com/mdhedley/cloud-migration-bridges`](https://github.com/mdhedley/cloud-migration-bridges)
 - **License:** Apache-2.0 ([`LICENSE`](../../../LICENSE))
-- **Maturity / Release Status:** **Preview** (`v0.5.0`, currently untagged in git; requires `sdks/go/core` only)
+- **Maturity / Release Status:** **GA** (`v0.5.x`, pinned to `sdks/go/core v0.5.2`; requires `sdks/go/core` only)
 
 ## Capabilities
 
-- `Client` and `NewClient(native, opts...)` supporting `PutObject` (with `CRC64NVMES3Base64` and GCS custom audit metadata) and `ValidateMultipartParts` (`CompletedPart`, `MinMPUPartSize`).
+- `Client` and `NewClient(native, opts...)` supporting:
+  - `PutObject` (with `CRC64NVMES3Base64` and GCS custom audit metadata)
+  - `GetObject` and `GetObjectRange` (`bytes=start-end`, `bytes=start-`, `bytes=-suffix`)
+  - `DeleteObject` (idempotent on `404`) and `DeleteObjects` (batch delete with `Quiet` mode and per-key error reporting)
+  - `ListObjectsV2` (filtering `_bridge_staging/`, supporting `Prefix`, `Delimiter`, `MaxKeys`)
+  - `GetBucketTagging` (reads GCS bucket labels)
+  - Multipart uploads: `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload` (ascending part validation, ETag verification, `>= 5 MiB` non-final part size, 32-ary `ComposerFrom` tree with intermediate cleanup), and `ValidateMultipartParts` (`CompletedPart`, `MinMPUPartSize`).
 - S3 checksum and `aws-chunked` stream helpers (`CRC32Base64`, `CRC32CBase64`, `CRC64NVMES3Base64` using `CRC64NVMEPoly`, `StripAWSChunkedEncoding`, `DecodeAWSChunked`).
-- `MapError` and typed error sentinels (`ErrNoSuchBucket`, `ErrNoSuchKey`, `ErrInvalidPartOrder`, `ErrEntityTooSmall`, `ErrSlowDown`, `ErrAccessDenied`).
+- `MapError` and typed error sentinels (`ErrNoSuchBucket`, `ErrNoSuchKey`, `ErrNoSuchUpload`, `ErrInvalidPartOrder`, `ErrInvalidPart`, `ErrEntityTooSmall`, `ErrMalformedXML`, `ErrInvalidRange`, `ErrPreconditionFailed`, `ErrSlowDown`, `ErrAccessDenied`).
 - `.Native()` (`*storage.Client`) Stage 3 escape hatch and `ForAuditActor` / `core.WithAuditActor` propagation.
 
 ## Quick Usage
@@ -59,9 +65,15 @@ func main() {
 
 ## Installation
 
-### Pre-Tag Local Checkout (Untagged `v0.5.0`)
+### Tagged Module (`v0.5.x`)
 
-Because `v0.5.0` is untagged and Go ignores `replace` directives inside dependency `go.mod` files, external consumers using a local checkout must include `s3adv` and `core` in a `go.work` workspace or in their own `go.mod` (`s3adv` does **not** require `bridges/pkg/querycore`):
+```bash
+go get github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv@v0.5.2
+```
+
+### Local Checkout (`go.work` / `replace`)
+
+For local monorepo development without fetching from the Go module proxy, include `s3adv` and `core` in a `go.work` workspace (`s3adv` does **not** require `bridges/pkg/querycore`):
 
 ```bash
 # Option A: go.work (recommended)
@@ -71,29 +83,17 @@ go work init . \
   /path/to/cloud-migration-bridges/sdks/go/s3adv
 ```
 
-Run `go build ./...` / `go test ./...` directly against `go.work` (avoid `go mod tidy` pre-tag, as it ignores `go.work` and attempts to fetch untagged modules).
-
 ```go
 // Option B: consumer go.mod
 require (
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0
-	github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv v0.0.0
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.5.2
+	github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv v0.5.2
 )
 
 replace (
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/core => /path/to/cloud-migration-bridges/sdks/go/core
 	github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv => /path/to/cloud-migration-bridges/sdks/go/s3adv
 )
-```
-
-After adding the `require` and `replace` blocks to `go.mod`, run `go mod tidy` to populate `go.sum` and transitive dependencies.
-
-### Post-Tag (`v0.5.0`)
-
-Once `sdks/go/core/v0.5.0` and `sdks/go/s3adv/v0.5.0` are published (and relative `replace` directives are removed from the tagged `go.mod`):
-
-```bash
-go get github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv@v0.5.0
 ```
 
 ## Build, GoDoc & Test

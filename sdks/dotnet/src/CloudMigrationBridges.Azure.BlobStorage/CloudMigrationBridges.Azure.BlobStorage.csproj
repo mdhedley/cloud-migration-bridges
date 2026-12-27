@@ -5,9 +5,8 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <PackageId>CloudMigrationBridges.Azure.BlobStorage</PackageId>
-    <Version>$(Version)-preview.1</Version>
-    <PackageTags>gcp;cloud-migration-bridges;azure;blob;gcs;preview</PackageTags>
-    <Description>[Preview] Partial Stage 2 .NET SDK wrapper for Azure Blob Storage backed by Google Cloud Storage: currently exposes UploadBlockBlob, ValidatePageRange, StageBlockKey, BlobLeaseHandle, CRC64-NVME/MD5 checksums, and 4-layer audit attribution (use NativeClient or Stage 1 sidecar for DownloadBlob/ListBlobs/DeleteBlob/CommitBlockList).</Description>
+    <PackageTags>gcp;cloud-migration-bridges;azure;blob;gcs</PackageTags>
+    <Description>Stage 2 .NET SDK wrapper for Azure Blob Storage backed by Google Cloud Storage: ListContainers, ListBlobs, UploadBlockBlob, DownloadBlob, DeleteBlob, StageBlock, 32-ary CommitBlockList, UploadPages, SetStandardBlobTier, BlobLeaseHandle, CRC64-NVME/MD5 checksums, and 4-layer audit attribution.</Description>
   </PropertyGroup>
 
   <ItemGroup>

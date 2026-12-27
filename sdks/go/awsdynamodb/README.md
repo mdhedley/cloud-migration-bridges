@@ -1,19 +1,20 @@
 # `github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb`
 
-> **Maturity: Preview** — `Client` currently implements `PutItem`, `GetItem`, `DeleteItem`, and `TransactWritePuts` (plus DynamoDB `AttributeValue` and key codecs). `Query`, `Scan`, `UpdateItem`, `ExecuteStatement` (PartiQL), `BatchGetItem`, and `BatchWriteItem` are **not yet wrapped** in this Go Stage 2 client — use `client.NativeFirestore()` (`*firestore.Client`) or the Stage 1 Go `aws-dynamodb` sidecar for full DynamoDB API coverage.
+> **Maturity: GA** (`v0.5.x`) — `Client` implements `PutItem` (`PutItemWithInput`), `GetItem`, `DeleteItem` (`DeleteItemWithInput`), `UpdateItem`, `Query` / `QueryPage`, `Scan` / `ScanPage`, `ExecuteStatement` (PartiQL), and `TransactWritePuts` (plus DynamoDB `AttributeValue` and key codecs). For `BatchGetItem`, `BatchWriteItem`, or `TransactGetItems`, use `client.NativeFirestore()` (`*firestore.Client`) or the Stage 1 Go `aws-dynamodb` sidecar.
 
-Pure-Go Stage 2 **preview** AWS DynamoDB wrapper around Cloud Firestore (`*firestore.Client` from `cloud.google.com/go/firestore`), importing `bridges/pkg/querycore/ddbcore` directly in Go (`0 µs` overhead, no Wasm runtime required).
+Pure-Go Stage 2 **GA** AWS DynamoDB wrapper around Cloud Firestore (`*firestore.Client` from `cloud.google.com/go/firestore`), importing `bridges/pkg/querycore/ddbcore` directly in Go (`0 µs` overhead, no Wasm runtime required).
 
 - **Repository:** [`https://github.com/mdhedley/cloud-migration-bridges`](https://github.com/mdhedley/cloud-migration-bridges)
 - **License:** Apache-2.0 ([`LICENSE`](../../../LICENSE))
-- **Maturity / Release Status:** **Preview** (`v0.5.0`, currently untagged in git; requires `sdks/go/core` and `bridges/pkg/querycore`)
+- **Maturity / Release Status:** **GA** (`v0.5.2`, requires `github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.5.2` and `github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore v0.5.2`)
 
 ## Capabilities
 
-- `Client` and `NewClient(ctx, Options)` supporting `PutItem`, `GetItem`, `DeleteItem`, and atomic `TransactWritePuts` (`TransactPut` with `clientRequestToken` idempotency).
+- `Client` and `NewClient(ctx, Options)` supporting `PutItem` (`PutItemWithInput`), `GetItem`, `DeleteItem` (`DeleteItemWithInput`), `UpdateItem` (`SET`/`REMOVE`/`ADD`/`DELETE`, `if_not_exists`, `list_append`, `+`/`-`, `ConditionExpression`, `ReturnValues`), `Query` / `QueryPage`, `Scan` / `ScanPage`, `ExecuteStatement` (PartiQL `SELECT`/`INSERT`/`UPDATE`/`DELETE`), and atomic `TransactWritePuts` (`TransactPut` with `clientRequestToken` idempotency).
+- Server-side Firestore `KeyRange` pushdown (`RangeScanBackend`), pre-filter `Limit` / `LastEvaluatedKey` pagination, supplemental `~x~` string sort-key scans, GSI/LSI sparse shadow indexes (`__idx__<table>__<index>`), `ConsistentRead` GSI rejection, and `BRIDGE_MAX_RESIDUAL_SCAN_DOCS` ceiling enforcement (default `10000`, `"0"` disables).
 - All 10 DynamoDB `AttributeValue` constructors (`StringAV`, `NumAV`, `BoolAV`, `NullAV`, `BytesAV`, `ListAV`, `MapAV`, `SSAV`, `NSAV`, `BSAV`) and `ValidateItem` (`MaxDynamoDBItemBytes`).
-- Stage 1 key/schema parity via `EncodeDocKeyComponent`, `EncodeOrderedStringKey`, `EncodeELEN`, `ItemToDocumentFields`, and `DocumentFieldsToItem` (`core.BilingualNative` and `core.StrictEnvelope`).
-- Typed `BridgeError` sentinels (`ErrValidation`, `ErrConditionalCheckFailed`, `ErrTransactionCanceled`, `ErrIdempotentParameterMismatch`), `NativeFirestore()` Stage 3 escape hatch, and `core.WithAuditActor` / `Options.BoundAuditActor` (`core.WithBoundAuditActor`) audit propagation.
+- Stage 1 key/schema parity via `EncodeDocKeyComponent`, `EncodeOrderedStringKey`, `EncodeELEN`, `ItemToDocumentFields`, and `DocumentFieldsToItem` (`core.BilingualNative` with native `time.Time` preservation on updates, and `core.StrictEnvelope`).
+- Typed `BridgeError` sentinels (`ErrValidation`, `ErrConditionalCheckFailed`, `ErrTransactionCanceled`, `ErrIdempotentParameterMismatch`, `ErrDuplicateItem`), `NativeFirestore()` Stage 3 escape hatch, and `core.WithAuditActor` / `Options.BoundAuditActor` (`core.WithBoundAuditActor`) audit propagation.
 
 ## Quick Usage
 

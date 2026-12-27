@@ -1,15 +1,15 @@
 # `io.github.mdhedley:aws-dynamodb`
 
-Java 21+ Stage 2 Tier-A compatibility wrapper (`0.5.0`) for AWS DynamoDB workloads backed by Google Cloud Firestore (`com.google.cloud:google-cloud-firestore`), with embedded Wasm expression/PartiQL evaluation and 4-layer audit attribution.
+Java 21+ Stage 2 **GA** Tier-A compatibility wrapper (`0.5.2`) for AWS DynamoDB workloads backed by Google Cloud Firestore (`com.google.cloud:google-cloud-firestore`), with embedded Wasm expression/PartiQL evaluation, host `UpdateExpression` engine, GSI/LSI shadow index maintenance, and 4-layer audit attribution.
 
-- **Local Maven Coordinate:** `io.github.mdhedley:aws-dynamodb:0.5.0`
+- **Local Maven Coordinate:** `io.github.mdhedley:aws-dynamodb:0.5.2`
 - **JitPack Coordinate:** `com.github.mdhedley.cloud-migration-bridges:aws-dynamodb`
 - **Java Package:** `io.github.mdhedley.cloudmigrationbridges.aws.dynamodb`
 - **Dependencies:** `io.github.mdhedley:core`, `com.google.cloud:google-cloud-firestore`, `com.fasterxml.jackson.core:jackson-databind`
 
 ## Installation
 
-Install all modules locally into `~/.m2` (recommended for pre-release `0.5.0`):
+Install all modules locally into `~/.m2` (recommended for pre-release `0.5.2`):
 
 ```bash
 cd sdks/java
@@ -22,7 +22,7 @@ Maven (`pom.xml`):
 <dependency>
     <groupId>io.github.mdhedley</groupId>
     <artifactId>aws-dynamodb</artifactId>
-    <version>0.5.0</version>
+    <version>0.5.2</version>
 </dependency>
 ```
 
@@ -39,8 +39,8 @@ JitPack (`https://jitpack.io`):
 ## Packages & Key APIs
 
 - **`DynamoDbBridgeClient extends BridgeClient<Firestore> implements AutoCloseable`:**
-  - `builder()`: `.projectId(...)`, `.databaseId(...)`, `.schemaMode(...)`, `.firestore(...)`, `.backend(...)`, `.strictItemLimit(...)`, `.emulatorHost(...)`, `.build()`.
-  - Operations: `putItem(...)`, `getItem(...)`, `deleteItem(...)`, `transactWritePuts(List<TransactPut>, clientRequestToken)`, `queryItems(...)`, `executePartiQL(...)`.
+  - `builder()`: `.projectId(...)`, `.databaseId(...)`, `.schemaMode(...)`, `.firestore(...)`, `.backend(...)`, `.strictItemLimit(...)`, `.emulatorHost(...)`, `.tableSchema(...)`, `.tableSchemas(...)`, `.build()`.
+  - Operations: `putItem(...)`, `getItem(...)`, `deleteItem(...)`, `updateItem(...)` (`SET`/`REMOVE`/`ADD`/`DELETE`, `ConditionExpression`, `ReturnValues` `NONE`/`ALL_OLD`/`UPDATED_OLD`/`ALL_NEW`/`UPDATED_NEW`), `transactWritePuts(List<TransactPut>, clientRequestToken)`, `queryItems(...)`, `queryPage(...)`, `scan(...)`, `scanPage(...)`, `executePartiQL(...)`, `setTableSchema(...)`.
   - Audit & Escape Hatch: `withAuditActor(...)`, `forAuditActor(...)`, `nativeClient()` / `nativeClient(Firestore.class)`.
 - **Models & Codec:** `DynamoAttributeValue` (`fromS`, `fromN`, `fromB`, `fromBool`, `fromNul`, `fromL`, `fromM`, `fromSs`, `fromNs`, `fromBs`, `toWireMap`, `fromWireMap`), `DynamoDbCodec` (`encodeDocKeyComponent`, `encodeOrderedStringKey`, `encodeElen`, `validateItemSize`, `itemToDocumentFields`, `documentFieldsToItem`).
 - **Exceptions:** `DynamoDbBridgeException` (`ValidationException`, `ConditionalCheckFailedException`, `TransactionCanceledException`, `IdempotentParameterMismatchException`).
@@ -81,15 +81,39 @@ try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
                 "orders",
                 Map.of("pk", DynamoAttributeValue.fromS("order#1001")));
 
+        Map<String, DynamoAttributeValue> updated = client.updateItem(
+                "orders",
+                Map.of("pk", DynamoAttributeValue.fromS("order#1001")),
+                "SET #s = :paid ADD retryCount :one",
+                "attribute_exists(pk) AND #s = :open",
+                Map.of("#s", "status"),
+                Map.of(
+                        ":open", DynamoAttributeValue.fromS("OPEN"),
+                        ":paid", DynamoAttributeValue.fromS("PAID"),
+                        ":one", DynamoAttributeValue.fromN("1")),
+                "ALL_NEW");
+
         List<Map<String, DynamoAttributeValue>> matched = client.queryItems(
                 "orders",
                 "pk = :pk",
-                "#s = :open",
+                "#s = :paid",
                 Map.of("#s", "status"),
                 Map.of(
                         ":pk", DynamoAttributeValue.fromS("order#1001"),
-                        ":open", DynamoAttributeValue.fromS("OPEN")),
+                        ":paid", DynamoAttributeValue.fromS("PAID")),
                 null,
+                null);
+
+        DynamoDbBridgeClient.QueryResult scannedPage = client.scanPage(
+                "orders",
+                "#s = :paid",
+                null,
+                Map.of("#s", "status"),
+                Map.of(":paid", DynamoAttributeValue.fromS("PAID")),
+                null,
+                null,
+                null,
+                25,
                 null);
 
         List<Map<String, DynamoAttributeValue>> partiql = client.executePartiQL(
@@ -106,7 +130,7 @@ try (DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
 
 ## Architecture & Configuration
 
-- **Wasm-Kernel-Backed:** Condition expressions, `queryItems` filters (`ddb-expr`), and `executePartiQL` (`ddb-partiql`) compile and evaluate in the shared `bridge-kernel.wasm` via `io.github.mdhedley:core`.
+- **Wasm-Kernel-Backed & Host `UpdateExpression`:** Condition expressions, `queryItems` / `queryPage` / `scan` / `scanPage` filters (`ddb-expr`), and `executePartiQL` (`ddb-partiql`) compile and evaluate in the shared `bridge-kernel.wasm` via `io.github.mdhedley:core`; `updateItem` combines transactional Firestore RMW with host `UpdateExpression` evaluation, Wasm `ConditionExpression` checks, and sparse GSI/LSI shadow index maintenance (`__idx__<table>__<index>`) when `tableSchema` is configured.
 - **Environment Variables:** `FIRESTORE_EMULATOR_HOST`, `SCHEMA_MODE` (`BILINGUAL_NATIVE` | `STRICT_ENVELOPE`), `BRIDGE_WASM_ENGINE`, `BRIDGE_MAX_RESIDUAL_SCAN_DOCS`.
 
 ## Build & Test

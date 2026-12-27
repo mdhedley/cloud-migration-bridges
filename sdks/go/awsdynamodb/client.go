@@ -12,12 +12,11 @@ import (
 	"sync"
 
 	"cloud.google.com/go/firestore"
+	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/coretypes"
 	"github.com/mdhedley/cloud-migration-bridges/bridges/pkg/querycore/ddbcore"
 	"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"
 	"google.golang.org/api/option"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
 )
 
 // DocumentStoreBackend abstracts Firestore CRUD so tests can run 100% offline.
@@ -25,6 +24,12 @@ type DocumentStoreBackend interface {
 	Get(ctx context.Context, collection, id string) (map[string]any, error)
 	Set(ctx context.Context, collection, id string, fields map[string]any) error
 	Delete(ctx context.Context, collection, id string) error
+}
+
+// RangeScanBackend is an optional extension of DocumentStoreBackend supporting
+// ordered, bounded document-ID range scans matching Firestore Query pushdown.
+type RangeScanBackend interface {
+	ScanRange(ctx context.Context, collection string, kr coretypes.KeyRange, maxReadDocs int) (RangeScanResult, error)
 }
 
 // TxBackend represents an atomic read/write transaction over a DocumentStoreBackend.
@@ -41,14 +46,16 @@ type TransactionalBackend interface {
 
 // Options configures NewClient.
 type Options struct {
-	ProjectID       string
-	DatabaseID      string
-	SchemaMode      core.SchemaMode
-	BoundAuditActor *core.AuditActor
-	FirestoreClient *firestore.Client
-	Backend         DocumentStoreBackend
-	StrictItemLimit *bool
-	ClientOptions   []option.ClientOption
+	ProjectID           string
+	DatabaseID          string
+	SchemaMode          core.SchemaMode
+	BoundAuditActor     *core.AuditActor
+	FirestoreClient     *firestore.Client
+	Backend             DocumentStoreBackend
+	StrictItemLimit     *bool
+	ClientOptions       []option.ClientOption
+	TableSchemas        map[string]ddbcore.TableSchema
+	MaxResidualScanDocs *int
 }
 
 // TransactPut models one Put action in TransactWritePuts.
@@ -61,11 +68,15 @@ type TransactPut struct {
 // Client is a Stage 2 source-compatible DynamoDB wrapper around *firestore.Client.
 type Client struct {
 	*core.BridgeClient[*firestore.Client]
-	projectID       string
-	databaseID      string
-	backend         DocumentStoreBackend
-	strictItemLimit bool
-	ownsClient      bool
+	projectID           string
+	databaseID          string
+	backend             DocumentStoreBackend
+	strictItemLimit     bool
+	ownsClient          bool
+	maxResidualScanDocs *int
+
+	schemaMu     sync.RWMutex
+	tableSchemas map[string]ddbcore.TableSchema
 
 	txMu     sync.Mutex
 	txTokens map[string]string
@@ -144,15 +155,43 @@ func NewClient(ctx context.Context, opts Options) (*Client, error) {
 		strictLimit = *opts.StrictItemLimit
 	}
 
+	schemas := make(map[string]ddbcore.TableSchema, len(opts.TableSchemas))
+	for k, v := range opts.TableSchemas {
+		if v.Name == "" {
+			v.Name = k
+		}
+		schemas[k] = v
+	}
+
 	return &Client{
-		BridgeClient:    bc,
-		projectID:       proj,
-		databaseID:      db,
-		backend:         backend,
-		strictItemLimit: strictLimit,
-		ownsClient:      owns,
-		txTokens:        make(map[string]string),
+		BridgeClient:        bc,
+		projectID:           proj,
+		databaseID:          db,
+		backend:             backend,
+		strictItemLimit:     strictLimit,
+		ownsClient:          owns,
+		maxResidualScanDocs: opts.MaxResidualScanDocs,
+		tableSchemas:        schemas,
+		txTokens:            make(map[string]string),
 	}, nil
+}
+
+// SetTableSchema registers or updates the TableSchema used for key encoding,
+// GSI/LSI shadow index synchronization, and Query/Scan pushdown on tableName.
+func (c *Client) SetTableSchema(tableName string, schema ddbcore.TableSchema) {
+	if schema.Name == "" {
+		schema.Name = tableName
+	}
+	c.schemaMu.Lock()
+	c.tableSchemas[tableName] = schema
+	c.schemaMu.Unlock()
+}
+
+func (c *Client) lookupTableSchema(tableName string) (ddbcore.TableSchema, bool) {
+	c.schemaMu.RLock()
+	ts, ok := c.tableSchemas[tableName]
+	c.schemaMu.RUnlock()
+	return ts, ok
 }
 
 // NativeFirestore returns the wrapped first-party *firestore.Client (Stage 3 escape hatch).
@@ -222,60 +261,22 @@ func (t *fallbackTx) Delete(ctx context.Context, collection, id string) error {
 }
 
 func (c *Client) PutItem(ctx context.Context, tableName string, item Item, conditionExpression string) error {
-	if len(item) == 0 {
-		return validationErr("Item cannot be empty")
-	}
-	ctx = c.withAuditOutgoingContext(ctx, "PutItem", tableName)
-	id, err := docIDForKey(extractKey(item))
-	if err != nil {
-		return err
-	}
-	fields, err := ItemToDocumentFields(item, c.SchemaMode(), c.strictItemLimit)
-	if err != nil {
-		return err
-	}
-	if conditionExpression == "" {
-		return c.backend.Set(ctx, tableName, id, fields)
-	}
-	condNode, err := ddbcore.ParseConditionExpression(conditionExpression, nil, nil)
-	if err != nil {
-		return toBridgeValidationErr(err)
-	}
-	return c.runTx(ctx, func(tctx context.Context, tx TxBackend) error {
-		existing, err := tx.Get(tctx, tableName, id)
-		if err != nil {
-			return err
-		}
-		var oldIt Item
-		if existing != nil {
-			var derr error
-			oldIt, derr = DocumentFieldsToItem(existing)
-			if derr != nil {
-				return derr
-			}
-		}
-		if condNode != nil {
-			ok, cerr := condNode.Eval(oldIt)
-			if cerr != nil {
-				return toBridgeValidationErr(cerr)
-			}
-			if !ok {
-				return &BridgeError{
-					Code:       "ConditionalCheckFailedException",
-					Message:    "The conditional request failed",
-					HTTPStatus: 400,
-					Sentinel:   ErrConditionalCheckFailed,
-					Item:       oldIt,
-				}
-			}
-		}
-		return tx.Set(tctx, tableName, id, fields)
+	_, err := c.putItemInternal(ctx, PutItemInput{
+		TableName:           tableName,
+		Item:                item,
+		ConditionExpression: conditionExpression,
 	})
+	return err
+}
+
+// PutItemWithInput writes an item with optional ConditionExpression, expression aliases, ReturnValues, and TableSchema.
+func (c *Client) PutItemWithInput(ctx context.Context, in PutItemInput) (*PutItemOutput, error) {
+	return c.putItemInternal(ctx, in)
 }
 
 func (c *Client) GetItem(ctx context.Context, tableName string, key Item) (Item, error) {
 	ctx = c.withAuditOutgoingContext(ctx, "GetItem", tableName)
-	id, err := docIDForKey(key)
+	_, _, id, err := c.resolveDocIDForItemOrKey(tableName, nil, key, false)
 	if err != nil {
 		return nil, err
 	}
@@ -287,12 +288,88 @@ func (c *Client) GetItem(ctx context.Context, tableName string, key Item) (Item,
 }
 
 func (c *Client) DeleteItem(ctx context.Context, tableName string, key Item) error {
-	ctx = c.withAuditOutgoingContext(ctx, "DeleteItem", tableName)
-	id, err := docIDForKey(key)
+	_, err := c.deleteItemInternal(ctx, DeleteItemInput{
+		TableName: tableName,
+		Key:       key,
+	})
+	return err
+}
+
+// DeleteItemWithInput deletes an item with optional ConditionExpression, expression aliases, ReturnValues, and TableSchema.
+func (c *Client) DeleteItemWithInput(ctx context.Context, in DeleteItemInput) (*DeleteItemOutput, error) {
+	return c.deleteItemInternal(ctx, in)
+}
+
+// UpdateItem performs a transactional read-modify-write update using UpdateExpression
+// (SET/REMOVE/ADD/DELETE, if_not_exists, list_append, +/-) and optional ConditionExpression.
+func (c *Client) UpdateItem(ctx context.Context, in UpdateItemInput) (*UpdateItemOutput, error) {
+	return c.applyUpdateItem(ctx, in)
+}
+
+// Query executes a single-page DynamoDB Query using KeyConditionExpression, optional
+// FilterExpression, ProjectionExpression, shadow IndexName, ScanIndexForward, and pre-filter Limit.
+func (c *Client) Query(ctx context.Context, in QueryInput) (*QueryOutput, error) {
+	return c.QueryPage(ctx, in)
+}
+
+// QueryPage executes a single-page DynamoDB Query returning Items, Count, ScannedCount, and LastEvaluatedKey.
+func (c *Client) QueryPage(ctx context.Context, in QueryInput) (*QueryOutput, error) {
+	return c.executePagedQueryOrScan(ctx, queryOrScanReq{
+		IsScan:                    false,
+		TableName:                 in.TableName,
+		IndexName:                 in.IndexName,
+		KeyConditionExpression:    in.KeyConditionExpression,
+		FilterExpression:          in.FilterExpression,
+		ProjectionExpression:      in.ProjectionExpression,
+		ExpressionAttributeNames:  in.ExpressionAttributeNames,
+		ExpressionAttributeValues: in.ExpressionAttributeValues,
+		ExclusiveStartKey:         in.ExclusiveStartKey,
+		Limit:                     in.Limit,
+		ScanIndexForward:          in.ScanIndexForward,
+		Select:                    in.Select,
+		ConsistentRead:            in.ConsistentRead,
+		TableSchema:               in.TableSchema,
+	})
+}
+
+// Scan executes a single-page DynamoDB Scan using optional FilterExpression,
+// ProjectionExpression, shadow IndexName, pre-filter Limit, and BRIDGE_MAX_RESIDUAL_SCAN_DOCS enforcement.
+func (c *Client) Scan(ctx context.Context, in ScanInput) (*ScanOutput, error) {
+	return c.ScanPage(ctx, in)
+}
+
+// ScanPage executes a single-page DynamoDB Scan returning Items, Count, ScannedCount, and LastEvaluatedKey.
+func (c *Client) ScanPage(ctx context.Context, in ScanInput) (*ScanOutput, error) {
+	out, err := c.executePagedQueryOrScan(ctx, queryOrScanReq{
+		IsScan:                    true,
+		TableName:                 in.TableName,
+		IndexName:                 in.IndexName,
+		FilterExpression:          in.FilterExpression,
+		ProjectionExpression:      in.ProjectionExpression,
+		ExpressionAttributeNames:  in.ExpressionAttributeNames,
+		ExpressionAttributeValues: in.ExpressionAttributeValues,
+		ExclusiveStartKey:         in.ExclusiveStartKey,
+		Limit:                     in.Limit,
+		Select:                    in.Select,
+		ConsistentRead:            in.ConsistentRead,
+		Segment:                   in.Segment,
+		TotalSegments:             in.TotalSegments,
+		TableSchema:               in.TableSchema,
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return c.backend.Delete(ctx, tableName, id)
+	return &ScanOutput{
+		Items:            out.Items,
+		Count:            out.Count,
+		ScannedCount:     out.ScannedCount,
+		LastEvaluatedKey: out.LastEvaluatedKey,
+	}, nil
+}
+
+// ExecuteStatement executes a DynamoDB PartiQL SELECT, INSERT, UPDATE, or DELETE statement.
+func (c *Client) ExecuteStatement(ctx context.Context, in ExecuteStatementInput) (*ExecuteStatementOutput, error) {
+	return c.executePartiQL(ctx, in)
 }
 
 func (c *Client) TransactWritePuts(ctx context.Context, puts []TransactPut, clientRequestToken string) error {
@@ -331,16 +408,20 @@ func (c *Client) TransactWritePuts(ctx context.Context, puts []TransactPut, clie
 	}
 
 	type stagedWrite struct {
-		table  string
-		id     string
-		fields map[string]any
+		table     string
+		id        string
+		fields    map[string]any
+		ts        ddbcore.TableSchema
+		hasSchema bool
+		oldItem   Item
+		newItem   Item
 	}
 	err := c.runTx(ctx, func(tctx context.Context, tx TxBackend) error {
 		var writes []stagedWrite
 		reasons := make([]CancellationReason, len(puts))
 		failed := false
 		for i, p := range puts {
-			id, err := docIDForKey(extractKey(p.Item))
+			ts, hasSchema, id, err := c.resolveDocIDForItemOrKey(p.TableName, nil, p.Item, true)
 			if err != nil {
 				return err
 			}
@@ -348,13 +429,9 @@ func (c *Client) TransactWritePuts(ctx context.Context, puts []TransactPut, clie
 			if err != nil {
 				return err
 			}
-			var oldIt Item
-			if existing != nil {
-				var derr error
-				oldIt, derr = DocumentFieldsToItem(existing)
-				if derr != nil {
-					return derr
-				}
+			oldIt, derr := decodeExistingFields(existing)
+			if derr != nil {
+				return derr
 			}
 			condOk := true
 			if condNodes[i] != nil {
@@ -373,7 +450,15 @@ func (c *Client) TransactWritePuts(ctx context.Context, puts []TransactPut, clie
 				if err != nil {
 					return err
 				}
-				writes = append(writes, stagedWrite{table: p.TableName, id: id, fields: fields})
+				writes = append(writes, stagedWrite{
+					table:     p.TableName,
+					id:        id,
+					fields:    fields,
+					ts:        ts,
+					hasSchema: hasSchema,
+					oldItem:   oldIt,
+					newItem:   p.Item,
+				})
 			}
 		}
 		if failed {
@@ -388,6 +473,11 @@ func (c *Client) TransactWritePuts(ctx context.Context, puts []TransactPut, clie
 		for _, w := range writes {
 			if err := tx.Set(tctx, w.table, w.id, w.fields); err != nil {
 				return err
+			}
+			if w.hasSchema && (len(w.ts.GSIs) > 0 || len(w.ts.LSIs) > 0) {
+				if err := syncIndexesInTx(tctx, tx, w.ts, w.id, w.oldItem, w.newItem, c.SchemaMode(), c.strictItemLimit); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -462,59 +552,4 @@ func encodeKeyPart(av AttributeValue, isSortKey bool) (string, error) {
 	default:
 		return "", validationErr("Unsupported key AttributeValue type")
 	}
-}
-
-type firestoreBackend struct {
-	fs *firestore.Client
-}
-
-func (b firestoreBackend) Get(ctx context.Context, collection, id string) (map[string]any, error) {
-	snap, err := b.fs.Collection(collection).Doc(id).Get(ctx)
-	if err != nil {
-		if status.Code(err) == codes.NotFound {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return snap.Data(), nil
-}
-
-func (b firestoreBackend) Set(ctx context.Context, collection, id string, fields map[string]any) error {
-	_, err := b.fs.Collection(collection).Doc(id).Set(ctx, fields)
-	return err
-}
-
-func (b firestoreBackend) Delete(ctx context.Context, collection, id string) error {
-	_, err := b.fs.Collection(collection).Doc(id).Delete(ctx)
-	return err
-}
-
-func (b firestoreBackend) RunTx(ctx context.Context, fn func(context.Context, TxBackend) error) error {
-	return b.fs.RunTransaction(ctx, func(tctx context.Context, ftx *firestore.Transaction) error {
-		return fn(tctx, firestoreTx{fs: b.fs, ftx: ftx})
-	})
-}
-
-type firestoreTx struct {
-	fs  *firestore.Client
-	ftx *firestore.Transaction
-}
-
-func (t firestoreTx) Get(_ context.Context, collection, id string) (map[string]any, error) {
-	snap, err := t.ftx.Get(t.fs.Collection(collection).Doc(id))
-	if err != nil {
-		if status.Code(err) == codes.NotFound {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return snap.Data(), nil
-}
-
-func (t firestoreTx) Set(_ context.Context, collection, id string, fields map[string]any) error {
-	return t.ftx.Set(t.fs.Collection(collection).Doc(id), fields)
-}
-
-func (t firestoreTx) Delete(_ context.Context, collection, id string) error {
-	return t.ftx.Delete(t.fs.Collection(collection).Doc(id))
 }

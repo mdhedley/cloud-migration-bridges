@@ -1,5 +1,5 @@
 import util from "node:util";
-import { createAuditActor } from "@cloud-migration-bridges/core";
+import { SchemaMode, createAuditActor } from "@cloud-migration-bridges/core";
 import { PubSub } from "@google-cloud/pubsub";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -359,5 +359,117 @@ describe("azure-servicebus-queues Stage 2 TypeScript SDK", () => {
       ).rejects.toThrow(InvalidArgumentError);
     }
     expect(publishMessage).not.toHaveBeenCalled();
+  });
+
+  it("round-trips STRICT_ENVELOPE with binary body and >1KB app property and fails closed on corrupt envelopes", async () => {
+    const largeVal = "x".repeat(1500);
+    const binaryBody = Buffer.from([0x00, 0x01, 0xfe, 0xff, 0x6f, 0x6b]);
+    const published: Array<{ data: Buffer; attributes: Record<string, string>; orderingKey?: string }> = [];
+    const fakePubSub = {
+      topic: () => ({
+        publishMessage: async (m: { data: Buffer; attributes: Record<string, string>; orderingKey?: string }) => {
+          published.push(m);
+          return "strict-ts-1";
+        },
+      }),
+      close: async () => undefined,
+    } as unknown as import("@google-cloud/pubsub").PubSub;
+
+    const strictClient = new ServiceBusClient({
+      projectId: "proj-ts",
+      schemaMode: SchemaMode.STRICT_ENVELOPE,
+      pubsub: fakePubSub,
+    });
+    const sender = strictClient.createSender("orders");
+    const ids = await sender.sendMessages({
+      body: binaryBody,
+      messageId: "mid-155",
+      subject: "order.created",
+      contentType: "application/octet-stream",
+      correlationId: "corr-155",
+      sessionId: "sess-155",
+      partitionKey: "pk-155",
+      replyTo: "replies",
+      to: "orders",
+      applicationProperties: { small: "ok", big: largeVal },
+    });
+    expect(ids).toEqual(["strict-ts-1"]);
+    const sent = published[0]!;
+    expect(sent.attributes["_bridge_envelope"]).toBe("strict");
+    expect(sent.attributes["small"]).toBe("ok");
+    expect("big" in sent.attributes).toBe(false);
+    const env = JSON.parse(sent.data.toString("utf-8")) as {
+      body_b64: string;
+      properties: Record<string, string>;
+      app_props: Record<string, string>;
+    };
+    expect(Buffer.from(env.body_b64, "base64")).toEqual(binaryBody);
+    expect(env.properties["MessageId"]).toBe("mid-155");
+    expect(env.properties["Label"]).toBe("order.created");
+    expect(env.app_props["big"]).toBe(largeVal);
+
+    for (const mode of [SchemaMode.STRICT_ENVELOPE, SchemaMode.BILINGUAL_NATIVE]) {
+      const subClient = {
+        createSubscription: vi.fn(),
+        pull: vi.fn().mockResolvedValue([
+          {
+            receivedMessages: [
+              {
+                ackId: "ack-1",
+                deliveryAttempt: 2,
+                message: {
+                  messageId: "ps-1",
+                  data: sent.data,
+                  attributes: { _bridge_envelope: "strict", extra: "attr" },
+                },
+              },
+            ],
+          },
+        ]),
+        modifyAckDeadline: vi.fn().mockResolvedValue([{}]),
+        acknowledge: vi.fn(),
+      };
+      const rc = new ServiceBusClient({
+        projectId: "proj-ts",
+        schemaMode: mode,
+        pubsub: fakePubSub,
+        subscriberClient: subClient,
+      });
+      const got = await rc.createReceiver("orders", { sessionId: "sess-155" }).receiveMessages(1);
+      expect(got).toHaveLength(1);
+      expect(got[0]!.body).toEqual(binaryBody);
+      expect(got[0]!.messageId).toBe("mid-155");
+      expect(got[0]!.subject).toBe("order.created");
+      expect(got[0]!.sessionId).toBe("sess-155");
+      expect(got[0]!.applicationProperties["big"]).toBe(largeVal);
+      expect(got[0]!.applicationProperties["extra"]).toBe("attr");
+    }
+
+    const badSubClient = {
+      createSubscription: vi.fn(),
+      pull: vi.fn().mockResolvedValue([
+        {
+          receivedMessages: [
+            {
+              ackId: "ack-bad",
+              message: {
+                messageId: "ps-bad",
+                data: Buffer.from("{bad-json", "utf-8"),
+                attributes: { _bridge_envelope: "strict" },
+              },
+            },
+          ],
+        },
+      ]),
+      modifyAckDeadline: vi.fn().mockResolvedValue([{}]),
+      acknowledge: vi.fn(),
+    };
+    const badClient = new ServiceBusClient({
+      projectId: "proj-ts",
+      schemaMode: SchemaMode.STRICT_ENVELOPE,
+      pubsub: fakePubSub,
+      subscriberClient: badSubClient,
+    });
+    await expect(badClient.createReceiver("orders").receiveMessages(1)).rejects.toThrow(InvalidArgumentError);
   });
 });

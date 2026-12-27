@@ -752,7 +752,7 @@ class TestRecordGoldenVectors(unittest.TestCase):
         class _FakeCosmosMgmt:
             def __init__(self, cred, sub_id) -> None:
                 def _begin_create(rg, name, params):
-                    created_caps.append(params.get("capabilities", []))
+                    created_caps.append(params.get("properties", {}).get("capabilities", []))
                     return types.SimpleNamespace(
                         result=lambda: types.SimpleNamespace(document_endpoint=f"https://{name}.documents.azure.com:443/")
                     )

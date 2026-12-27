@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json;
 using CloudMigrationBridges.Core;
 using Google.Api.Gax;
 using Google.Api.Gax.Grpc;
@@ -147,6 +148,107 @@ public class ServiceBusClient : BridgeClient<PublisherServiceApiClient>, IDispos
     public const int MaxMessageBytes = 1_048_576;
     public const int MaxPubSubAckDeadlineSeconds = 600;
     public const int DefaultLockDurationSeconds = 60;
+    public const int MaxPubSubAttrValueBytes = 1024;
+
+    internal static byte[] EncodeStrictEnvelope(ServiceBusMessage msg, string messageId)
+    {
+        var props = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["MessageId"] = messageId,
+        };
+        if (!string.IsNullOrEmpty(msg.Subject))
+        {
+            props["Subject"] = msg.Subject;
+            props["Label"] = msg.Subject;
+        }
+        if (!string.IsNullOrEmpty(msg.ContentType)) props["ContentType"] = msg.ContentType;
+        if (!string.IsNullOrEmpty(msg.CorrelationId)) props["CorrelationId"] = msg.CorrelationId;
+        if (!string.IsNullOrEmpty(msg.SessionId)) props["SessionId"] = msg.SessionId;
+        if (!string.IsNullOrEmpty(msg.PartitionKey)) props["PartitionKey"] = msg.PartitionKey;
+        if (!string.IsNullOrEmpty(msg.ReplyTo)) props["ReplyTo"] = msg.ReplyTo;
+        if (!string.IsNullOrEmpty(msg.To)) props["To"] = msg.To;
+
+        var envelope = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["body_b64"] = Convert.ToBase64String(msg.Body),
+            ["properties"] = props,
+            ["app_props"] = msg.ApplicationProperties ?? new Dictionary<string, object>(),
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(envelope);
+    }
+
+    internal static (byte[] Body, Dictionary<string, JsonElement> Properties, Dictionary<string, JsonElement> AppProps)
+        DecodeStrictEnvelope(byte[] rawData)
+    {
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(rawData);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidArgumentException($"Invalid STRICT_ENVELOPE payload: {ex.Message}", ex);
+        }
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidArgumentException("Invalid STRICT_ENVELOPE payload: expected JSON object.");
+            }
+            if (!doc.RootElement.TryGetProperty("body_b64", out var bodyProp) || bodyProp.ValueKind != JsonValueKind.String)
+            {
+                throw new InvalidArgumentException("Invalid STRICT_ENVELOPE payload: missing or non-string body_b64.");
+            }
+            var bodyB64 = bodyProp.GetString() ?? "";
+            byte[] body;
+            try
+            {
+                body = Convert.FromBase64String(bodyB64);
+            }
+            catch (FormatException ex)
+            {
+                throw new InvalidArgumentException($"Invalid STRICT_ENVELOPE payload: invalid base64 body_b64: {ex.Message}", ex);
+            }
+            var props = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            if (doc.RootElement.TryGetProperty("properties", out var propsEl) && propsEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var p in propsEl.EnumerateObject())
+                {
+                    props[p.Name] = p.Value.Clone();
+                }
+            }
+            var appProps = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            if (doc.RootElement.TryGetProperty("app_props", out var appEl) && appEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var p in appEl.EnumerateObject())
+                {
+                    appProps[p.Name] = p.Value.Clone();
+                }
+            }
+            return (body, props, appProps);
+        }
+    }
+
+    internal static string? GetStringProp(Dictionary<string, JsonElement>? props, string key)
+    {
+        if (props is not null && props.TryGetValue(key, out var el) && el.ValueKind == JsonValueKind.String)
+        {
+            var s = el.GetString();
+            return string.IsNullOrEmpty(s) ? null : s;
+        }
+        return null;
+    }
+
+    internal static long GetPositiveLongProp(Dictionary<string, JsonElement>? props, string key)
+    {
+        if (props is not null && props.TryGetValue(key, out var el))
+        {
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n) && n > 0) return n;
+            if (el.ValueKind == JsonValueKind.String && long.TryParse(el.GetString(), out var s) && s > 0) return s;
+        }
+        return 0;
+    }
 
     private readonly SubscriberServiceApiClient _subscriber;
     private readonly IPubSubTransport _transport;
@@ -364,19 +466,31 @@ public sealed class ServiceBusSender(ServiceBusClient client, string entityName)
             if (msg.SessionId is not null) attrs["_sb_session_id"] = msg.SessionId;
             if (msg.ReplyTo is not null) attrs["_sb_reply_to"] = msg.ReplyTo;
             if (msg.To is not null) attrs["_sb_to"] = msg.To;
+            bool strictMode = client.SchemaMode == SchemaMode.StrictEnvelope;
             if (msg.ApplicationProperties is not null)
             {
                 foreach (var (k, v) in msg.ApplicationProperties)
                 {
-                    attrs[k] = Convert.ToString(v) ?? "";
+                    var valStr = Convert.ToString(v) ?? "";
+                    if (strictMode && System.Text.Encoding.UTF8.GetByteCount(valStr) > ServiceBusClient.MaxPubSubAttrValueBytes)
+                    {
+                        continue;
+                    }
+                    attrs[k] = valStr;
                 }
+            }
+            byte[] payload = msg.Body;
+            if (strictMode)
+            {
+                payload = ServiceBusClient.EncodeStrictEnvelope(msg, mid);
+                attrs["_bridge_envelope"] = "strict";
             }
             client.StampAttributes(attrs, "SendMessage");
             try
             {
                 var id = await client.Transport.PublishAsync(
                     topicPath,
-                    ByteString.CopyFrom(msg.Body),
+                    ByteString.CopyFrom(payload),
                     attrs,
                     msg.SessionId ?? msg.PartitionKey,
                     callSettings,
@@ -440,7 +554,17 @@ public sealed class ServiceBusReceiver(
         foreach (var rm in pulled)
         {
             var attrs = rm.Message.Attributes;
-            var msgSession = attrs.TryGetValue("_sb_session_id", out var sid) ? sid : rm.Message.OrderingKey;
+            byte[] body = rm.Message.Data.ToByteArray();
+            Dictionary<string, JsonElement>? envProps = null;
+            Dictionary<string, JsonElement>? envAppProps = null;
+            if (attrs.TryGetValue("_bridge_envelope", out var envFlag) && string.Equals(envFlag, "strict", StringComparison.Ordinal))
+            {
+                (body, envProps, envAppProps) = ServiceBusClient.DecodeStrictEnvelope(body);
+            }
+            var envSession = ServiceBusClient.GetStringProp(envProps, "SessionId");
+            var msgSession = attrs.TryGetValue("_sb_session_id", out var sid) && !string.IsNullOrEmpty(sid)
+                ? sid
+                : (!string.IsNullOrEmpty(envSession) ? envSession : rm.Message.OrderingKey);
             if (!string.IsNullOrEmpty(sessionId) && msgSession != sessionId)
             {
                 try
@@ -468,24 +592,55 @@ public sealed class ServiceBusReceiver(
             client.RegisterLock(lockToken, subPath, rm.AckId);
 
             var appProps = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (envAppProps is not null)
+            {
+                foreach (var (k, v) in envAppProps)
+                {
+                    if (!ServiceBusClient.IsReservedApplicationProperty(k))
+                    {
+                        appProps[k] = v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "") : v.GetRawText();
+                    }
+                }
+            }
             foreach (var (k, v) in attrs)
             {
-                if (!ServiceBusClient.IsReservedApplicationProperty(k))
+                if (!ServiceBusClient.IsReservedApplicationProperty(k) && !appProps.ContainsKey(k))
                 {
                     appProps[k] = v;
                 }
             }
 
+            long seqNum = ServiceBusClient.GetPositiveLongProp(envProps, "SequenceNumber");
+            if (seqNum <= 0 && attrs.TryGetValue("_sb_seq", out var seqStr) && long.TryParse(seqStr, out var parsedSeq) && parsedSeq > 0)
+            {
+                seqNum = parsedSeq;
+            }
+            if (seqNum <= 0)
+            {
+                seqNum = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
+
+            var msgId = ServiceBusClient.GetStringProp(envProps, "MessageId")
+                ?? (attrs.TryGetValue("_sb_id", out var sbId) ? sbId : null)
+                ?? (attrs.TryGetValue("ce-id", out var ceId) ? ceId : null)
+                ?? rm.Message.MessageId;
+            var subject = ServiceBusClient.GetStringProp(envProps, "Subject")
+                ?? ServiceBusClient.GetStringProp(envProps, "Label")
+                ?? attrs.GetValueOrDefault("_sb_subject")
+                ?? attrs.GetValueOrDefault("ce-subject");
+            var contentType = ServiceBusClient.GetStringProp(envProps, "ContentType") ?? attrs.GetValueOrDefault("content-type");
+            var correlationId = ServiceBusClient.GetStringProp(envProps, "CorrelationId") ?? attrs.GetValueOrDefault("correlation-id");
+
             outMsgs.Add(new ServiceBusReceivedMessage(
-                rm.Message.Data.ToByteArray(),
-                attrs.TryGetValue("_sb_id", out var sbId) ? sbId : rm.Message.MessageId,
+                body,
+                msgId,
                 lockToken,
                 deliveryTag,
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                seqNum,
                 Math.Max(1, rm.DeliveryAttempt),
-                attrs.GetValueOrDefault("_sb_subject"),
-                attrs.GetValueOrDefault("content-type"),
-                attrs.GetValueOrDefault("correlation-id"),
+                subject,
+                contentType,
+                correlationId,
                 string.IsNullOrEmpty(msgSession) ? null : msgSession,
                 appProps));
         }

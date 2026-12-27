@@ -14,6 +14,7 @@ public sealed class ServiceBusBridgeTests
     private sealed class FakePubSubTransport : IPubSubTransport
     {
         public readonly List<(string Topic, string MessageId, IReadOnlyDictionary<string, string> Attrs, CallSettings? CallSettings)> Publishes = [];
+        public readonly List<ByteString> PublishedData = [];
         public readonly List<(string Subscription, IReadOnlyList<string> AckIds, int DeadlineSeconds)> ModAcks = [];
         public readonly List<(string Subscription, IReadOnlyList<string> AckIds)> Acks = [];
         public Exception? CreateErr;
@@ -39,6 +40,7 @@ public sealed class ServiceBusBridgeTests
             if (PublishErr is not null) return Task.FromException<string>(PublishErr);
             var id = $"msg-{Publishes.Count + 1}";
             Publishes.Add((topicName, id, attributes, callSettings));
+            PublishedData.Add(data);
             return Task.FromResult(id);
         }
 
@@ -316,5 +318,73 @@ public sealed class ServiceBusBridgeTests
         Assert.NotNull(updated.ApplicationProperties);
         Assert.Equal("yes", updated.ApplicationProperties!["routed"]);
         Assert.Equal(15L, updated.ApplicationProperties["priority"]);
+    }
+
+    [Fact]
+    public async Task StrictEnvelopeRoundTripsBinaryBodyAndLargeHeaderAndFailsClosed()
+    {
+        var transport = new FakePubSubTransport();
+        var strictClient = new ServiceBusClient(transport: transport, projectId: "proj-dn", schemaMode: SchemaMode.StrictEnvelope);
+        string largeVal = new string('x', 1500);
+        byte[] rawBody = [0x00, 0x01, 0xfe, 0xff, (byte)'o', (byte)'k'];
+
+        var sender = strictClient.CreateSender("orders");
+        var ids = await sender.SendMessagesAsync([new ServiceBusMessage(
+            rawBody,
+            MessageId: "mid-155",
+            Subject: "order.created",
+            ContentType: "application/octet-stream",
+            CorrelationId: "corr-155",
+            SessionId: "sess-155",
+            PartitionKey: "pk-155",
+            ReplyTo: "replies",
+            To: "orders",
+            ApplicationProperties: new Dictionary<string, object> { ["small"] = "ok", ["big"] = largeVal })]);
+        Assert.Single(ids);
+
+        var sentAttrs = transport.Publishes[0].Attrs;
+        var sentData = transport.PublishedData[0];
+        Assert.Equal("strict", sentAttrs["_bridge_envelope"]);
+        Assert.Equal("ok", sentAttrs["small"]);
+        Assert.False(sentAttrs.ContainsKey("big"));
+
+        foreach (var mode in new[] { SchemaMode.StrictEnvelope, SchemaMode.BilingualNative })
+        {
+            var rTransport = new FakePubSubTransport();
+            rTransport.PullQueue.Enqueue(new ReceivedMessage
+            {
+                AckId = "ack-s1",
+                DeliveryAttempt = 2,
+                Message = new PubsubMessage
+                {
+                    MessageId = "ps-s1",
+                    Data = sentData,
+                    Attributes = { ["_bridge_envelope"] = "strict", ["extra"] = "attr" },
+                },
+            });
+            var rc = new ServiceBusClient(transport: rTransport, projectId: "proj-dn", schemaMode: mode);
+            var got = await rc.CreateReceiver("orders", sessionId: "sess-155").ReceiveMessagesAsync(1);
+            Assert.Single(got);
+            Assert.Equal(rawBody, got[0].Body);
+            Assert.Equal("mid-155", got[0].MessageId);
+            Assert.Equal("order.created", got[0].Subject);
+            Assert.Equal("sess-155", got[0].SessionId);
+            Assert.Equal(largeVal, got[0].ApplicationProperties["big"]);
+            Assert.Equal("attr", got[0].ApplicationProperties["extra"]);
+        }
+
+        var badTransport = new FakePubSubTransport();
+        badTransport.PullQueue.Enqueue(new ReceivedMessage
+        {
+            AckId = "ack-bad",
+            Message = new PubsubMessage
+            {
+                MessageId = "ps-bad",
+                Data = ByteString.CopyFromUtf8("{bad-json"),
+                Attributes = { ["_bridge_envelope"] = "strict" },
+            },
+        });
+        var badClient = new ServiceBusClient(transport: badTransport, projectId: "proj-dn", schemaMode: SchemaMode.StrictEnvelope);
+        await Assert.ThrowsAsync<InvalidArgumentException>(() => badClient.CreateReceiver("orders").ReceiveMessagesAsync(1));
     }
 }

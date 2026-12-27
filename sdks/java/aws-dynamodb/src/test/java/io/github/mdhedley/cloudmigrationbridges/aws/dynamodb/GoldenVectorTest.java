@@ -112,5 +112,18 @@ final class GoldenVectorTest {
         Map<String, DynamoAttributeValue> fltItem = parseItem(vec.get("floatRoundTripItem"));
         Map<String, Object> fltFields = DynamoDbCodec.itemToDocumentFields(fltItem, SchemaMode.BILINGUAL_NATIVE, true);
         assertEquals(fltItem, DynamoDbCodec.documentFieldsToItem(fltFields), "floatRoundTripItem");
+
+        for (JsonNode c : vec.get("metaPathEscapingCases")) {
+            String name = c.get("name").asText();
+            Map<String, DynamoAttributeValue> escItem = parseItem(c.get("item"));
+            Map<String, Object> escFields = DynamoDbCodec.itemToDocumentFields(escItem, SchemaMode.BILINGUAL_NATIVE, true);
+            Map<String, Object> expectedMeta = MAPPER.convertValue(c.get("expectedMeta"), MAP_TYPE);
+            assertEquals(expectedMeta, escFields.get(DynamoDbCodec.DDB_META_FIELD), name + ":expectedMeta");
+            assertEquals(escItem, DynamoDbCodec.documentFieldsToItem(escFields), name + ":roundTrip");
+            if (c.has("stage1Fields")) {
+                Map<String, Object> stage1Fields = MAPPER.convertValue(c.get("stage1Fields"), MAP_TYPE);
+                assertEquals(escItem, DynamoDbCodec.documentFieldsToItem(stage1Fields), name + ":stage1Fields");
+            }
+        }
     }
 }

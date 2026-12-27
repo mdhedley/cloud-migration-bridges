@@ -312,7 +312,7 @@ Close the blind spot left by Azure/OpenAI services that lack OpenAPI specs or ar
      - Changed `StatusCodes` / `SubStatusCodes` semantics → **`C_CLOUD_SEMANTIC`** (`source: "azure-cosmos-sdk-ast"`, labeled `do-not-merge/verify-spec`).
 2. **Azure Service Bus & Event Hubs AMQP 1.0 (`MIT`):** Parse `Azure/azure-sdk-for-python` (`sdk/servicebus/azure-servicebus/azure/servicebus/_common/constants.py` + `sdk/eventhub/azure-eventhub/azure/eventhub/_constants.py`) via stdlib `ast.parse()` to pin `$management`/`$cbs` operations, AMQP error condition symbols, and frame property keys (`source: "azure-amqp-sdk-ast"`).
 3. **Azure Data-Plane TypeSpec (`.tsp`, `MIT`):** Extend `Azure/azure-rest-api-specs` inspection to detect TypeSpec definitions (`main.tsp` / `client.tsp`) alongside OpenAPI JSON for `BlobStorage`, `KeyVault`, `AppConfiguration`, `EventGrid`, `OpenAIInference`, and `Cosmos Tables`.
-4. **OpenAI API (`MIT`):** Pin `openai/openai-openapi` (`documented_spec.yml`) for `genai-bedrock-aoai` Chat Completions / Responses endpoint and schema drift (`source: "openai-openapi"`).
+4. **OpenAI API (`MIT`):** Pin `openai/openai-openapi` (`openapi.json`, with fallback to `openapi.yaml` / `documented_spec.yml`) for `genai-bedrock-aoai` Chat Completions / Responses endpoint and schema drift (`source: "openai-openapi"`).
 5. **Hermetic CLI Overrides:** Support `--cosmos-sdk-dir`, `--amqp-sdk-dir`, and `--openai-spec-file` flags alongside `--azure-specs-dir` and `--aws-smithy-dir` so `conformance/scripts/tests/test_drift_classifier.py` validates every extractor 100% offline with zero external `pip` deps.
 
 ### 5.5 SQL, Query & Filter DSL Grammar & Built-in Registry Drift Pinning

@@ -5,9 +5,8 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <PackageId>CloudMigrationBridges.Aws.S3Advanced</PackageId>
-    <Version>$(Version)-preview.1</Version>
-    <PackageTags>gcp;cloud-migration-bridges;aws;s3;gcs;preview</PackageTags>
-    <Description>[Preview] Partial Stage 2 .NET SDK wrapper for AWS S3 Advanced backed by Google Cloud Storage: currently exposes ValidateMultipartParts, CRC32/CRC32C/CRC64-NVME checksum helpers, aws-chunked decoding, and 4-layer audit attribution (use NativeClient or Stage 1 sidecar for PutObject/GetObject/DeleteObject/ListObjectsV2).</Description>
+    <PackageTags>gcp;cloud-migration-bridges;aws;s3;gcs</PackageTags>
+    <Description>Stage 2 .NET SDK wrapper for AWS S3 Advanced backed by Google Cloud Storage: PutObject, GetObject (with Range), DeleteObject, DeleteObjects, ListObjectsV2, GetBucketTagging, 32-ary multipart uploads, CRC32/CRC32C/CRC64-NVME checksums, aws-chunked decoding, and 4-layer audit attribution.</Description>
   </PropertyGroup>
 
   <ItemGroup>

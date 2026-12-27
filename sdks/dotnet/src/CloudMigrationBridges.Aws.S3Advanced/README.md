@@ -1,26 +1,24 @@
 # CloudMigrationBridges.Aws.S3Advanced
 
-> **Maturity: Preview (`0.5.0-preview.1`)** — `S3BridgeClient` currently exposes **only** `ValidateMultipartParts`, `ForAuditActor`, and `NativeClient` alongside `S3BridgeChecksums` (`Crc32Base64`, `Crc32CBase64`, `Crc64NvmeS3Base64`, `StripAwsChunkedEncoding`, `DecodeAwsChunked`). S3 object I/O operations (`PutObject`, `GetObject`, `DeleteObject`, `DeleteObjects`, `ListObjectsV2`, `GetBucketTagging`, and multipart upload execution) are **not yet wrapped** in .NET — use `client.NativeClient` (`Google.Cloud.Storage.V1.StorageClient`) or the Stage 1 Go `aws-s3-advanced` sidecar for full object operations.
-
-Stage 2 .NET 8.0 **preview** wrapper (`0.5.0-preview.1`) for AWS S3 Advanced workloads backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), providing CRC32/CRC32C/CRC64-NVME checksum helpers, `aws-chunked` decoding, multipart validation, and 4-layer audit attribution.
+> **Maturity: GA (`0.5.2`)** — Full Stage 2 .NET 8.0 wrapper for AWS S3 Advanced backed by Google Cloud Storage (`Google.Cloud.Storage.V1`), exposing `PutObject`, `GetObject` (full & byte-range), `DeleteObject`, `DeleteObjects`, `ListObjectsV2`, `GetBucketTagging`, and 32-ary `CreateMultipartUpload`/`UploadPart`/`CompleteMultipartUpload` (sync & `Async`) alongside `S3BridgeChecksums` and 4-layer audit attribution.
 
 - **Package ID:** `CloudMigrationBridges.Aws.S3Advanced`
-- **Maturity / Version:** `Preview` (`0.5.0-preview.1`)
+- **Maturity / Version:** `GA` (`0.5.2`)
 - **Target Framework:** `net8.0`
 - **Namespace:** `CloudMigrationBridges.Aws.S3Advanced`
 - **Dependencies:** `Google.Cloud.Storage.V1`, `CloudMigrationBridges.Core`
 
 ## Key APIs
 
-- **`S3BridgeClient : BridgeClient<StorageClient>`:** `CreateOfflineUnauthenticated`, `ValidateMultipartParts`, `ForAuditActor`, `NativeClient` (`StorageClient`).
-- **Models & Exceptions:** `CompletedPartInfo(int PartNumber, string ETag, long Size)`, `S3BridgeException`.
+- **`S3BridgeClient : BridgeClient<StorageClient>`:** `PutObject`/`PutObjectAsync`, `GetObject`/`GetObjectAsync`, `DeleteObject`/`DeleteObjectAsync`, `DeleteObjects`/`DeleteObjectsAsync`, `ListObjectsV2`/`ListObjectsV2Async`, `GetBucketTagging`/`GetBucketTaggingAsync`, `CreateMultipartUpload`/`CreateMultipartUploadAsync`, `UploadPart`/`UploadPartAsync`, `CompleteMultipartUpload`/`CompleteMultipartUploadAsync`, `ValidateMultipartParts`, `ForAuditActor`, `CreateOfflineUnauthenticated`, `NativeClient` (`StorageClient`).
+- **Transport, Models & Exceptions:** `IGcsStorageTransport`, `CompletedPartInfo`, `S3PutObjectResult`, `S3GetObjectResult`, `S3DeleteObjectResult`, `S3DeleteObjectsResult`, `S3ListObjectsV2Result`, `S3GetBucketTaggingResult`, `S3CreateMultipartUploadResult`, `S3UploadPartResult`, `S3CompleteMultipartUploadResult`, `S3BridgeException`.
 - **`S3BridgeChecksums`:** `Crc32Base64`, `Crc32CBase64`, `Crc64NvmeS3Base64`, `StripAwsChunkedEncoding`, `DecodeAwsChunked`.
 
 > **Interface Note:** `S3BridgeClient` inherits `BridgeClient<StorageClient>` over `Google.Cloud.Storage.V1.StorageClient` rather than implementing `AWSSDK.S3.IAmazonS3`.
 
 ## Installing
 
-Packages are versioned `0.5.0-preview.1` (prerelease preview) and ready for local packing pending NuGet.org publication.
+Packages are versioned `0.5.2` and ready for local packing pending NuGet.org publication.
 
 ### Git Checkout + Project Reference
 
@@ -35,7 +33,7 @@ dotnet add path/to/YourApp.csproj reference \
 ```bash
 cd sdks/dotnet
 dotnet pack CloudMigrationBridges.sln --configuration Release --output ./nupkgs
-dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Aws.S3Advanced --version 0.5.0-preview.1 --source ./sdks/dotnet/nupkgs
+dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Aws.S3Advanced --version 0.5.2 --source ./sdks/dotnet/nupkgs
 ```
 
 Consumer `nuget.config` snippet:
@@ -57,15 +55,11 @@ using CloudMigrationBridges.Core;
 using Google.Cloud.Storage.V1;
 
 using var client = new S3BridgeClient(StorageClient.Create(), SchemaMode.BilingualNative);
+using var scoped = client.ForAuditActor(new AuditActor { Actor = "worker@example.com", Reason = "ingest" });
 
 byte[] payload = System.Text.Encoding.UTF8.GetBytes("hello s3 bridge");
-string crc32c = S3BridgeChecksums.Crc32CBase64(payload);
-string crc64 = S3BridgeChecksums.Crc64NvmeS3Base64(payload);
-
-client.ValidateMultipartParts([
-    new CompletedPartInfo(1, "\"etag-1\"", S3BridgeClient.MinMpuPartBytes),
-    new CompletedPartInfo(2, "\"etag-2\"", 1024)
-]);
+var put = await scoped.PutObjectAsync("my-gcs-bucket", "events/hello.txt", payload, "text/plain", checksumAlgorithm: "CRC32C");
+var fetched = await scoped.GetObjectAsync("my-gcs-bucket", "events/hello.txt", range: "bytes=0-4");
 
 // Stage 3 escape hatch to native GCS StorageClient
 StorageClient gcs = client.NativeClient;

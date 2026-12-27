@@ -1925,33 +1925,230 @@ def _t2_f08_01(ctx: TestContext) -> None:
         )
 
 
+def _run_go_core_schema_mode_check(ctx: TestContext) -> None:
+    go_core = ctx.require_dir("sdks", "go", "core").resolve()
+    with tempfile.TemporaryDirectory(prefix="e2e-go-schemamode-") as tmp:
+        tmp_path = Path(tmp)
+        (tmp_path / "go.mod").write_text(
+            "module schemamodecheck\n\n"
+            "go 1.24.0\n\n"
+            "require github.com/mdhedley/cloud-migration-bridges/sdks/go/core v0.0.0\n\n"
+            f"replace github.com/mdhedley/cloud-migration-bridges/sdks/go/core => {go_core}\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "main.go").write_text(
+            "package main\n\n"
+            'import (\n\t"fmt"\n\t"os"\n\t"github.com/mdhedley/cloud-migration-bridges/sdks/go/core"\n)\n\n'
+            "func fail(msg string) { fmt.Fprintln(os.Stderr, msg); os.Exit(1) }\n\n"
+            "func main() {\n"
+            '\tm, err := core.ParseSchemaMode("")\n'
+            "\tif err != nil || m != core.BilingualNative {\n"
+            '\t\tfail(fmt.Sprintf("empty ParseSchemaMode got (%q, %v)", m, err))\n'
+            "\t}\n"
+            '\tm, err = core.SchemaModeFromLookup(func(string) (string, bool) { return "", false })\n'
+            "\tif err != nil || m != core.BilingualNative {\n"
+            '\t\tfail(fmt.Sprintf("default SchemaModeFromLookup got (%q, %v)", m, err))\n'
+            "\t}\n"
+            '\tm, err = core.ParseSchemaMode("STRICT_ENVELOPE")\n'
+            "\tif err != nil || m != core.StrictEnvelope {\n"
+            '\t\tfail(fmt.Sprintf("STRICT_ENVELOPE ParseSchemaMode got (%q, %v)", m, err))\n'
+            "\t}\n"
+            '\tif _, err = core.ParseSchemaMode("INVALID_MODE"); err == nil {\n'
+            '\t\tfail("expected error for ParseSchemaMode(INVALID_MODE)")\n'
+            "\t}\n"
+            '\tif _, err = core.SchemaModeFromLookup(func(k string) (string, bool) {\n'
+            '\t\tif k == core.EnvSchemaMode { return "INVALID_MODE", true }\n'
+            '\t\treturn "", false\n'
+            "\t}); err == nil {\n"
+            '\t\tfail("expected error for SchemaModeFromLookup(SCHEMA_MODE=INVALID_MODE)")\n'
+            "\t}\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        res = ctx.run_cmd(
+            ["go", "run", "."],
+            cwd=tmp_path,
+            env={"GOWORK": "off", "GOTOOLCHAIN": "local"},
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(res, 0, "Go SchemaMode default & invalid rejection")
+
+
+def _run_ts_core_schema_mode_check(ctx: TestContext) -> None:
+    ts_root = ctx.require_dir("sdks", "typescript").resolve()
+    if not (ts_root / "node_modules").is_dir():
+        inst = ctx.run_cmd(
+            ["pnpm", "install", "--frozen-lockfile"],
+            cwd=ts_root,
+            timeout=max(ctx.timeout, 180.0),
+        )
+        ctx.assert_exit_code(inst, 0, "TypeScript workspace pnpm install")
+    dist_entry = ts_root / "packages" / "core" / "dist" / "index.js"
+    if not dist_entry.is_file():
+        bld = ctx.run_cmd(
+            ["pnpm", "--filter", "@cloud-migration-bridges/core", "build"],
+            cwd=ts_root,
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(bld, 0, "TypeScript core build")
+    ctx.assert_true(dist_entry.is_file(), f"Missing built TS core module: {dist_entry}")
+    snippet = (
+        "import assert from 'node:assert/strict';\n"
+        "import { pathToFileURL } from 'node:url';\n"
+        f"const core = await import(pathToFileURL({str(dist_entry)!r}).href);\n"
+        "assert.equal(core.parseSchemaMode(undefined), core.SchemaMode.BILINGUAL_NATIVE);\n"
+        "assert.equal(core.parseSchemaMode(''), core.SchemaMode.BILINGUAL_NATIVE);\n"
+        "assert.equal(core.schemaModeFromEnv({}), core.SchemaMode.BILINGUAL_NATIVE);\n"
+        "assert.equal(core.parseSchemaMode('STRICT_ENVELOPE'), core.SchemaMode.STRICT_ENVELOPE);\n"
+        "assert.throws(() => core.parseSchemaMode('INVALID_MODE'));\n"
+        "assert.throws(() => core.schemaModeFromEnv({ SCHEMA_MODE: 'INVALID_MODE' }));\n"
+    )
+    res = ctx.run_cmd(
+        ["node", "--input-type=module", "-e", snippet],
+        cwd=ts_root,
+        timeout=max(ctx.timeout, 60.0),
+    )
+    ctx.assert_exit_code(res, 0, "TypeScript SchemaMode default & invalid rejection")
+
+
+def _run_java_core_schema_mode_check(ctx: TestContext) -> None:
+    java_root = ctx.require_dir("sdks", "java").resolve()
+    core_classes = java_root / "core" / "target" / "classes"
+    schema_cls = core_classes / "io" / "github" / "mdhedley" / "cloudmigrationbridges" / "core" / "SchemaMode.class"
+    if not schema_cls.is_file():
+        bld = ctx.run_cmd(
+            ["mvn", "-B", "-q", "-f", str(java_root / "pom.xml"), "-pl", "core", "compile"],
+            cwd=java_root,
+            timeout=max(ctx.timeout, 180.0),
+        )
+        ctx.assert_exit_code(bld, 0, "Java core mvn compile")
+    ctx.assert_true(schema_cls.is_file(), f"Missing compiled Java SchemaMode.class: {schema_cls}")
+    with tempfile.TemporaryDirectory(prefix="e2e-java-schemamode-") as tmp:
+        tmp_path = Path(tmp)
+        src = tmp_path / "SchemaModeCheck.java"
+        src.write_text(
+            "import io.github.mdhedley.cloudmigrationbridges.core.SchemaMode;\n"
+            "public final class SchemaModeCheck {\n"
+            "    public static void main(String[] args) {\n"
+            "        if (SchemaMode.parse(null) != SchemaMode.BILINGUAL_NATIVE) throw new AssertionError(\"null default\");\n"
+            "        if (SchemaMode.parse(\"\") != SchemaMode.BILINGUAL_NATIVE) throw new AssertionError(\"empty default\");\n"
+            "        if (SchemaMode.fromEnv(k -> null) != SchemaMode.BILINGUAL_NATIVE) throw new AssertionError(\"env default\");\n"
+            "        if (SchemaMode.parse(\"STRICT_ENVELOPE\") != SchemaMode.STRICT_ENVELOPE) throw new AssertionError(\"strict parse\");\n"
+            "        boolean rejectedParse = false;\n"
+            "        try { SchemaMode.parse(\"INVALID_MODE\"); } catch (IllegalArgumentException ex) { rejectedParse = true; }\n"
+            "        if (!rejectedParse) throw new AssertionError(\"parse did not reject INVALID_MODE\");\n"
+            "        boolean rejectedEnv = false;\n"
+            "        try {\n"
+            "            SchemaMode.fromEnv(k -> \"SCHEMA_MODE\".equals(k) ? \"INVALID_MODE\" : null);\n"
+            "        } catch (IllegalArgumentException ex) {\n"
+            "            rejectedEnv = true;\n"
+            "        }\n"
+            "        if (!rejectedEnv) throw new AssertionError(\"fromEnv did not reject INVALID_MODE\");\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        comp = ctx.run_cmd(
+            ["javac", "-cp", str(core_classes), str(src)],
+            cwd=tmp_path,
+            timeout=max(ctx.timeout, 60.0),
+        )
+        ctx.assert_exit_code(comp, 0, "Java SchemaMode snippet javac")
+        run_res = ctx.run_cmd(
+            ["java", "-cp", f"{tmp_path}{':'}{core_classes}", "SchemaModeCheck"],
+            cwd=tmp_path,
+            timeout=max(ctx.timeout, 60.0),
+        )
+        ctx.assert_exit_code(run_res, 0, "Java SchemaMode default & invalid rejection")
+
+
+def _run_dotnet_core_schema_mode_check(ctx: TestContext) -> None:
+    dotnet_root = ctx.require_dir("sdks", "dotnet").resolve()
+    core_csproj = ctx.require_file("sdks", "dotnet", "src", "CloudMigrationBridges.Core", "CloudMigrationBridges.Core.csproj").resolve()
+    core_dll = (
+        dotnet_root
+        / "src"
+        / "CloudMigrationBridges.Core"
+        / "bin"
+        / "Release"
+        / "net8.0"
+        / "CloudMigrationBridges.Core.dll"
+    )
+    if not core_dll.is_file():
+        bld = ctx.run_cmd(
+            ["dotnet", "build", str(core_csproj), "--configuration", "Release", "--nologo"],
+            cwd=dotnet_root,
+            timeout=max(ctx.timeout, 180.0),
+        )
+        ctx.assert_exit_code(bld, 0, "C#/.NET core dotnet build")
+    ctx.assert_true(core_dll.is_file(), f"Missing built .NET core assembly: {core_dll}")
+    with tempfile.TemporaryDirectory(prefix="e2e-dotnet-schemamode-") as tmp:
+        tmp_path = Path(tmp)
+        (tmp_path / "SchemaModeCheck.csproj").write_text(
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+            "  <PropertyGroup>\n"
+            "    <OutputType>Exe</OutputType>\n"
+            "    <TargetFramework>net8.0</TargetFramework>\n"
+            "    <ImplicitUsings>enable</ImplicitUsings>\n"
+            "    <Nullable>enable</Nullable>\n"
+            "  </PropertyGroup>\n"
+            "  <ItemGroup>\n"
+            "    <Reference Include=\"CloudMigrationBridges.Core\">\n"
+            f"      <HintPath>{core_dll}</HintPath>\n"
+            "    </Reference>\n"
+            "  </ItemGroup>\n"
+            "</Project>\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "Program.cs").write_text(
+            "using CloudMigrationBridges.Core;\n\n"
+            "void Assert(bool cond, string msg) { if (!cond) throw new InvalidOperationException(msg); }\n\n"
+            "Assert(SchemaModeExtensions.ParseSchemaMode(null) == SchemaMode.BilingualNative, \"null default\");\n"
+            "Assert(SchemaModeExtensions.ParseSchemaMode(\"\") == SchemaMode.BilingualNative, \"empty default\");\n"
+            "Assert(SchemaModeExtensions.FromEnvironment(_ => null) == SchemaMode.BilingualNative, \"env default\");\n"
+            "Assert(SchemaModeExtensions.ParseSchemaMode(\"STRICT_ENVELOPE\") == SchemaMode.StrictEnvelope, \"strict parse\");\n\n"
+            "bool rejectedParse = false;\n"
+            "try { SchemaModeExtensions.ParseSchemaMode(\"INVALID_MODE\"); } catch (ArgumentException) { rejectedParse = true; }\n"
+            "Assert(rejectedParse, \"ParseSchemaMode did not reject INVALID_MODE\");\n\n"
+            "bool rejectedEnv = false;\n"
+            "try { SchemaModeExtensions.FromEnvironment(k => k == \"SCHEMA_MODE\" ? \"INVALID_MODE\" : null); } catch (ArgumentException) { rejectedEnv = true; }\n"
+            "Assert(rejectedEnv, \"FromEnvironment did not reject INVALID_MODE\");\n",
+            encoding="utf-8",
+        )
+        res = ctx.run_cmd(
+            ["dotnet", "run", "--project", str(tmp_path / "SchemaModeCheck.csproj"), "--configuration", "Release", "--nologo"],
+            cwd=tmp_path,
+            timeout=max(ctx.timeout, 120.0),
+        )
+        ctx.assert_exit_code(res, 0, "C#/.NET SchemaMode default & invalid rejection")
+
+
 def _t2_f08_02(ctx: TestContext) -> None:
     py_check = (
-        "import cloud_migration_bridges_core as core\n"
-        "mode = getattr(core, 'DEFAULT_SCHEMA_MODE', core.SchemaMode.BILINGUAL_NATIVE)\n"
-        "assert mode == core.SchemaMode.BILINGUAL_NATIVE\n"
-        "try:\n"
-        "    core.SchemaMode('INVALID_MODE')\n"
-        "    raise SystemExit(1)\n"
-        "except (ValueError, KeyError):\n"
-        "    pass\n"
+        "from cloud_migration_bridges.core import SchemaMode, parse_schema_mode, schema_mode_from_env\n"
+        "import cloud_migration_bridges_core as core_alias\n"
+        "assert core_alias.SchemaMode is SchemaMode\n"
+        "assert parse_schema_mode(None) == SchemaMode.BILINGUAL_NATIVE\n"
+        "assert parse_schema_mode('') == SchemaMode.BILINGUAL_NATIVE\n"
+        "assert schema_mode_from_env({}) == SchemaMode.BILINGUAL_NATIVE\n"
+        "assert parse_schema_mode('STRICT_ENVELOPE') == SchemaMode.STRICT_ENVELOPE\n"
+        "for fn, arg in (\n"
+        "    (SchemaMode, 'INVALID_MODE'),\n"
+        "    (parse_schema_mode, 'INVALID_MODE'),\n"
+        "    (schema_mode_from_env, {'SCHEMA_MODE': 'INVALID_MODE'}),\n"
+        "):\n"
+        "    rejected = False\n"
+        "    try:\n"
+        "        fn(arg)\n"
+        "    except ValueError:\n"
+        "        rejected = True\n"
+        "    assert rejected, f'Expected ValueError for {fn.__name__}({arg!r})'\n"
     )
     _run_py_sdk_snippet(ctx, py_check, "Python SchemaMode default & invalid rejection")
-
-    go_core = ctx.require_dir("sdks", "go", "core")
-    go_txt = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in go_core.rglob("*.go"))
-    ctx.assert_in("BILINGUAL_NATIVE", go_txt, "Go core must define BILINGUAL_NATIVE")
-    for rel in (
-        ("sdks", "typescript", "packages", "core"),
-        ("sdks", "java", "core"),
-        ("sdks", "dotnet", "src", "CloudMigrationBridges.Core"),
-    ):
-        d = ctx.require_dir(*rel)
-        txt = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in d.rglob("*") if p.is_file())
-        ctx.assert_true(
-            "BILINGUAL_NATIVE" in txt or "BilingualNative" in txt,
-            f"Missing BILINGUAL_NATIVE default in {'/'.join(rel)}",
-        )
+    _run_go_core_schema_mode_check(ctx)
+    _run_ts_core_schema_mode_check(ctx)
+    _run_java_core_schema_mode_check(ctx)
+    _run_dotnet_core_schema_mode_check(ctx)
 
 
 def _t2_f08_03(ctx: TestContext) -> None:

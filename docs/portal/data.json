@@ -1056,24 +1056,25 @@
             "DynamoDbAsyncClient.builder()",
             "DynamoDbEnhancedClient.builder()"
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb (preview)",
+          "stage2WrapperPackage": "io.github.mdhedley:aws-dynamodb",
           "nativeEscapeHatchType": "com.google.cloud.firestore.Firestore",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "PutItem",
             "GetItem",
             "DeleteItem",
-            "QueryItems",
-            "ExecutePartiQL",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
             "TransactWritePuts"
           ],
           "stage2MissingOperations": [
-            "UpdateItem",
-            "Scan",
             "BatchGetItem",
-            "BatchWriteItem"
+            "BatchWriteItem",
+            "TransactGetItems"
           ],
-          "stage2CoverageNotes": "Preview subset: implements CRUD, QueryItems, ExecutePartiQL, and TransactWritePuts via Wasm querycore; UpdateItem, Scan, and Batch* require .nativeClient() or Stage 1 sidecar."
+          "stage2CoverageNotes": "Full core data plane (PutItem, GetItem, DeleteItem, UpdateItem, QueryItems/queryPage, Scan/scanPage, ExecutePartiQL, TransactWritePuts) backed by embedded Wasm querycore and transactional Firestore RMW; use .nativeClient() or Stage 1 sidecar for Batch*/TransactGetItems."
         },
         "csharp": {
           "packageNames": [
@@ -1088,24 +1089,25 @@
             "new AmazonDynamoDBClient(",
             "new DynamoDBContext("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb (preview)",
+          "stage2WrapperPackage": "CloudMigrationBridges.Aws.DynamoDb",
           "nativeEscapeHatchType": "Google.Cloud.Firestore.FirestoreDb",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "PutItemAsync",
-            "GetItemAsync",
-            "DeleteItemAsync",
-            "ScanAsync",
-            "ExecutePartiQLAsync",
-            "TransactWritePutsAsync"
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
+            "TransactWritePuts"
           ],
           "stage2MissingOperations": [
-            "Query",
-            "UpdateItem",
             "BatchGetItem",
-            "BatchWriteItem"
+            "BatchWriteItem",
+            "TransactGetItems"
           ],
-          "stage2CoverageNotes": "Preview subset: implements CRUD, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync, and Wasm expression helpers; Query and UpdateItem require .NativeClient or Stage 1 sidecar."
+          "stage2CoverageNotes": "Full core data plane (PutItemAsync, GetItemAsync, DeleteItemAsync, UpdateItemAsync, QueryAsync, ScanPageAsync, ScanAsync, ExecutePartiQLAsync, TransactWritePutsAsync) backed by embedded Wasm querycore and transactional Firestore RMW; use .NativeClient or Stage 1 sidecar for Batch*/TransactGetItems."
         },
         "go": {
           "packageNames": [
@@ -1121,24 +1123,25 @@
             "dynamodb.NewFromConfig(",
             "dynamodb.New("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb (preview)",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/awsdynamodb",
           "nativeEscapeHatchType": "*firestore.Client",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "PutItem",
             "GetItem",
             "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
             "TransactWritePuts"
           ],
           "stage2MissingOperations": [
-            "Query",
-            "Scan",
-            "UpdateItem",
-            "ExecuteStatement",
             "BatchGetItem",
-            "BatchWriteItem"
+            "BatchWriteItem",
+            "TransactGetItems"
           ],
-          "stage2CoverageNotes": "Preview subset: implements PutItem, GetItem, DeleteItem, TransactWritePuts, and DynamoDB attribute/key codecs; Query, Scan, UpdateItem, and ExecuteStatement are not yet exposed (use .NativeFirestore() or Stage 1 sidecar)."
+          "stage2CoverageNotes": "Full core data plane (PutItem, GetItem, DeleteItem, UpdateItem, Query, Scan, ExecuteStatement, TransactWritePuts) via direct Go querycore/ddbcore import and Firestore pushdown/pagination; use .NativeFirestore() or Stage 1 sidecar for Batch*/TransactGetItems."
         }
       },
       "operations": [
@@ -4565,29 +4568,32 @@
             "app.http(",
             "app.storageBlob("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms (preview) & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "@cloud-migration-bridges/secrets-config-kms & @cloud-migration-bridges/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "@google-cloud/secret-manager.SecretManagerServiceClient | @google-cloud/kms.KeyManagementServiceClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue",
+            "SecretsManager.CreateSecret",
             "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
+            "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
             "SSM.GetParameter",
+            "SSM.DeleteParameter",
             "KMS.Encrypt",
             "KMS.Decrypt",
             "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
+            "KeyVault.GetSecret",
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
             "AppConfig.SetConfigurationSetting",
             "AppConfig.GetConfigurationSetting",
             "AppConfig.SetReadOnly",
             "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2MissingOperations": [
-            "SecretsManager.CreateSecret",
-            "SecretsManager.DeleteSecret",
-            "SSM.PutParameter",
-            "KeyVault.GetSecret",
-            "KeyVault.SetSecret"
-          ],
-          "stage2CoverageNotes": "Preview subset: covers SecretsManager Get/Put, SSM GetParameter, KMS Encrypt/Decrypt/GenerateDataKey, and App Configuration; Key Vault clients and secret/parameter lifecycle ops require .native clients or Stage 1 sidecar."
+          "stage2CoverageNotes": "Full Stage 2 wrappers for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration via SecretsManagerClient, SSMClient, KMSClient, SecretClient, KeyClient, CertificateClient, and ConfigurationClient; serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "java": {
           "packageNames": [
@@ -4617,23 +4623,32 @@
             "implements RequestHandler<",
             "@FunctionName("
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms (preview) & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "io.github.mdhedley:secrets-config-kms & io.github.mdhedley:core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "com.google.cloud.secretmanager.v1.SecretManagerServiceClient | com.google.cloud.kms.v1.KeyManagementServiceClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue",
-            "SecretsManager.PutSecretValue",
-            "KMS.Encrypt",
-            "KMS.Decrypt"
-          ],
-          "stage2MissingOperations": [
             "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
             "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
             "SSM.GetParameter",
+            "SSM.DeleteParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
             "KeyVault.GetSecret",
-            "AppConfig.GetConfigurationSetting"
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient implements GetSecretValue, PutSecretValue, KmsEncrypt, KmsDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .nativeClient()/.nativeKmsClient() or Stage 1 sidecar for SSM, Key Vault, and App Configuration."
+          "stage2CoverageNotes": "Full Stage 2 wrappers on SecretsKmsBridgeClient for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration (plus restoreSecret, GKMS/JCS crypto, and PrincipalCache); serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "csharp": {
           "packageNames": [
@@ -4663,23 +4678,32 @@
             "new KeyClient(",
             "[Function("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms (preview) & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "CloudMigrationBridges.SecretsConfigKms & CloudMigrationBridges.Core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "Google.Cloud.SecretManager.V1.SecretManagerServiceClient | Google.Cloud.Kms.V1.KeyManagementServiceClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue"
-          ],
-          "stage2MissingOperations": [
-            "SecretsManager.PutSecretValue",
             "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
             "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
+            "SSM.GetParameter",
+            "SSM.DeleteParameter",
             "KMS.Encrypt",
             "KMS.Decrypt",
-            "SSM.GetParameter",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
             "KeyVault.GetSecret",
-            "AppConfig.GetConfigurationSetting"
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2CoverageNotes": "Preview subset: SecretsKmsBridgeClient exposes only GetSecretValue plus SecretsKmsCrypto (GKMS/JCS AAD) and PrincipalCache; use .NativeClient/.NativeKmsClient or Stage 1 sidecar for secret writes, KMS Encrypt/Decrypt, SSM, Key Vault, and App Configuration."
+          "stage2CoverageNotes": "Full Stage 2 sync and *Async wrappers on SecretsKmsBridgeClient for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration (plus RestoreSecret, GKMS/JCS crypto, and PrincipalCache); serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         },
         "go": {
           "packageNames": [
@@ -4707,23 +4731,32 @@
             "azsecrets.NewClient(",
             "azkeys.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/secretskms & github.com/mdhedley/cloud-migration-bridges/sdks/go/core (Stage 1 -> Stage 3 direct for serverless-runtime-shims)",
           "nativeEscapeHatchType": "*secretmanager.Client | *kms.KeyManagementClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "SecretsManager.GetSecretValue",
-            "KMS.Encrypt",
-            "KMS.Decrypt"
-          ],
-          "stage2MissingOperations": [
-            "SecretsManager.PutSecretValue",
             "SecretsManager.CreateSecret",
+            "SecretsManager.PutSecretValue",
+            "SecretsManager.GetSecretValue",
             "SecretsManager.DeleteSecret",
+            "SSM.PutParameter",
             "SSM.GetParameter",
+            "SSM.DeleteParameter",
+            "KMS.Encrypt",
+            "KMS.Decrypt",
+            "KMS.GenerateDataKey",
+            "KMS.Sign",
+            "KeyVault.SetSecret",
             "KeyVault.GetSecret",
-            "AppConfig.GetConfigurationSetting"
+            "KeyVault.GetKey",
+            "KeyVault.Sign",
+            "KeyVault.GetCertificate",
+            "AppConfig.SetConfigurationSetting",
+            "AppConfig.GetConfigurationSetting",
+            "AppConfig.SetReadOnly",
+            "AppConfig.DeleteConfigurationSetting"
           ],
-          "stage2CoverageNotes": "Preview subset: implements GetSecretValue, KMSEncrypt, KMSDecrypt, plus GKMS/JCS crypto and PrincipalCache; use .Native()/.NativeKMS() or Stage 1 sidecar for secret writes, SSM, Key Vault, and App Configuration."
+          "stage2CoverageNotes": "Full Stage 2 wrappers on secretskms.Client for AWS Secrets Manager, SSM, KMS, Azure Key Vault, and Azure App Configuration (plus RestoreSecret, GKMS/JCS crypto, and PrincipalCache); serverless-runtime-shims graduates Stage 1 -> Stage 3 via core."
         }
       },
       "operations": [
@@ -5121,11 +5154,15 @@
             "BlobServiceClient.fromConnectionString(",
             "new BlobServiceClient("
           ],
-          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced (preview)",
+          "stage2WrapperPackage": "@cloud-migration-bridges/azure-blob-storage & @cloud-migration-bridges/aws-s3-advanced",
           "nativeEscapeHatchType": "@google-cloud/storage.Storage",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "S3.PutObject",
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
             "S3.GetBucketTagging",
             "S3.CreateMultipartUpload",
             "S3.UploadPart",
@@ -5134,19 +5171,14 @@
             "Blob.ListBlobs",
             "Blob.UploadData",
             "Blob.DownloadToBuffer",
+            "Blob.DeleteBlob",
             "Blob.StageBlock",
             "Blob.CommitBlockList",
             "Blob.UploadPages",
+            "Blob.SetAccessTier",
             "Blob.AcquireLease"
           ],
-          "stage2MissingOperations": [
-            "S3.GetObject",
-            "S3.DeleteObject",
-            "S3.DeleteObjects",
-            "S3.ListObjectsV2",
-            "Blob.DeleteBlob"
-          ],
-          "stage2CoverageNotes": "Azure Blob covers core upload/download/block/page/lease flows; aws-s3-advanced is preview (PutObject, tagging, MPU, and checksum/aws-chunked codecs only; use .native GCS client or Stage 1 sidecar for GetObject/DeleteObject/ListObjectsV2)."
+          "stage2CoverageNotes": "Full Stage 2 S3 (PutObject, GetObject, DeleteObject, DeleteObjects, ListObjectsV2, GetBucketTagging, 32-ary multipart compose) and Azure Blob (ListContainers, ListBlobs, UploadData/UploadBlob, DownloadToBuffer/DownloadBlob, DeleteBlob, StageBlock, CommitBlockList, UploadPages, SetAccessTier/SetStandardBlobTier, AcquireLease) operations plus checksum/aws-chunked codecs and .native escape hatch."
         },
         "java": {
           "packageNames": [
@@ -5163,27 +5195,34 @@
             "S3AsyncClient.builder()",
             "new BlobServiceClientBuilder()"
           ],
-          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage (preview) & io.github.mdhedley:aws-s3-advanced (preview)",
+          "stage2WrapperPackage": "io.github.mdhedley:azure-blob-storage & io.github.mdhedley:aws-s3-advanced",
           "nativeEscapeHatchType": "com.google.cloud.storage.Storage",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "S3.PutObject",
-            "S3.GetBucketTagging",
-            "S3.ValidateMultipartParts",
-            "Blob.UploadBlockBlob",
-            "Blob.CommitBlockList",
-            "Blob.ValidatePageRange"
-          ],
-          "stage2MissingOperations": [
             "S3.GetObject",
             "S3.DeleteObject",
             "S3.DeleteObjects",
             "S3.ListObjectsV2",
-            "Blob.DownloadBlob",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.AbortMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
             "Blob.ListBlobs",
-            "Blob.DeleteBlob"
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.AcquireLease"
           ],
-          "stage2CoverageNotes": "Preview subset: implements S3 PutObject/GetBucketTagging/ValidateMultipartParts, Azure Blob UploadBlockBlob/CommitBlockList/ValidatePageRange, and golden-parity checksum codecs; use .nativeClient() or Stage 1 sidecar for reads/deletes/listings."
+          "stage2CoverageNotes": "Full Stage 2 S3 (putObject, getObject, deleteObject, deleteObjects, listObjectsV2, getBucketTagging, 32-ary multipart upload, abortMultipartUpload, validateMultipartParts) and Azure Blob (listContainers, listBlobs, uploadBlockBlob, downloadBlob, deleteBlob, stageBlock, commitBlockList, validatePageRange, uploadPages, setStandardBlobTier, acquireLease) operations plus golden-parity checksum/aws-chunked codecs and .nativeClient() escape hatch."
         },
         "csharp": {
           "packageNames": [
@@ -5200,29 +5239,34 @@
             "new BlobServiceClient(",
             "new BlobContainerClient("
           ],
-          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage (preview) & CloudMigrationBridges.Aws.S3Advanced (preview)",
+          "stage2WrapperPackage": "CloudMigrationBridges.Azure.BlobStorage & CloudMigrationBridges.Aws.S3Advanced",
           "nativeEscapeHatchType": "Google.Cloud.Storage.V1.StorageClient",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
-            "S3.ValidateMultipartParts",
-            "Blob.UploadBlockBlob",
-            "Blob.ValidatePageRange",
-            "Blob.StageBlockKey",
-            "Blob.AcquireLease"
-          ],
-          "stage2MissingOperations": [
             "S3.PutObject",
             "S3.GetObject",
             "S3.DeleteObject",
             "S3.DeleteObjects",
             "S3.ListObjectsV2",
             "S3.GetBucketTagging",
-            "Blob.DownloadBlob",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
             "Blob.ListBlobs",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
             "Blob.DeleteBlob",
-            "Blob.CommitBlockList"
+            "Blob.StageBlock",
+            "Blob.StageBlockKey",
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.AcquireLease"
           ],
-          "stage2CoverageNotes": "Preview subset: S3BridgeClient currently exposes only ValidateMultipartParts plus S3BridgeChecksums (no S3 object I/O methods), and BlobServiceBridgeClient exposes UploadBlockBlob, leases, and helpers; use .NativeClient (StorageClient) or Stage 1 sidecar for full object operations."
+          "stage2CoverageNotes": "Full Stage 2 S3 (PutObject, GetObject, DeleteObject, DeleteObjects, ListObjectsV2, GetBucketTagging, 32-ary CreateMultipartUpload/UploadPart/CompleteMultipartUpload, ValidateMultipartParts — sync & Async) and Azure Blob (ListContainers, ListBlobs, UploadBlockBlob, DownloadBlob, DeleteBlob, StageBlock, CommitBlockList, ValidatePageRange, UploadPages, SetStandardBlobTier, AcquireLease — sync & Async) operations plus checksum/aws-chunked codecs and .NativeClient escape hatch."
         },
         "go": {
           "packageNames": [
@@ -5239,30 +5283,36 @@
             "azblob.NewClientFromConnectionString(",
             "azblob.NewClient("
           ],
-          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob (preview) & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv (preview)",
+          "stage2WrapperPackage": "github.com/mdhedley/cloud-migration-bridges/sdks/go/azblob & github.com/mdhedley/cloud-migration-bridges/sdks/go/s3adv",
           "nativeEscapeHatchType": "*storage.Client",
-          "stage2Maturity": "preview",
+          "stage2Maturity": "ga",
           "stage2ImplementedOperations": [
             "S3.PutObject",
-            "S3.ValidateMultipartParts",
-            "Blob.UploadBlockBlob",
-            "Blob.DownloadBlob",
-            "Blob.ListBlobs",
-            "Blob.ValidatePageRange",
-            "Blob.ComposeTree",
-            "Blob.AcquireLease"
-          ],
-          "stage2MissingOperations": [
             "S3.GetObject",
+            "S3.GetObjectRange",
             "S3.DeleteObject",
             "S3.DeleteObjects",
             "S3.ListObjectsV2",
             "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.DownloadBlobRange",
             "Blob.DeleteBlob",
             "Blob.StageBlock",
-            "Blob.CommitBlockList"
+            "Blob.CommitBlockList",
+            "Blob.ValidatePageRange",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.ComposeTree",
+            "Blob.AcquireLease"
           ],
-          "stage2CoverageNotes": "Preview subset: s3adv exposes only PutObject, ValidateMultipartParts, and checksum/aws-chunked codecs; azblob exposes UploadBlockBlob, DownloadBlob, ListBlobs, ComposeTree, and leases. Use .Native() (*storage.Client) or Stage 1 sidecar for uncovered operations."
+          "stage2CoverageNotes": "Full Stage 2 Go wrappers: s3adv exposes PutObject, GetObject/GetObjectRange, DeleteObject/DeleteObjects, ListObjectsV2, GetBucketTagging, 32-ary CreateMultipartUpload/UploadPart/CompleteMultipartUpload, ValidateMultipartParts, and checksum/aws-chunked codecs; azblob exposes ListContainers, ListBlobs, UploadBlockBlob, DownloadBlob/DownloadBlobRange, DeleteBlob, StageBlock, CommitBlockList, ValidatePageRange, UploadPages, SetStandardBlobTier, ComposeTree, and LeaseHandle/AcquireLease; both expose .Native() (*storage.Client) escape hatch."
         }
       },
       "operations": [

@@ -26,9 +26,12 @@ pnpm add @cloud-migration-bridges/secrets-config-kms
 import { KeyManagementServiceClient } from "@google-cloud/kms";
 import { SecretManagerServiceClient } from "@google-cloud/secret-manager";
 import {
+  CertificateClient,
   ConfigurationClient,
   KMSClient,
+  KeyClient,
   SSMClient,
+  SecretClient,
   SecretsManagerClient,
 } from "@cloud-migration-bridges/secrets-config-kms";
 
@@ -39,11 +42,22 @@ const secrets = new SecretsManagerClient(smNative, { projectId: "my-gcp-project"
 const ssm = new SSMClient(smNative, { projectId: "my-gcp-project" });
 const appConfig = new ConfigurationClient(smNative, { projectId: "my-gcp-project" });
 const kms = new KMSClient(kmsNative);
+const kvSecrets = new SecretClient(smNative, { projectId: "my-gcp-project" });
+const kvKeys = new KeyClient(kmsNative);
+const kvCerts = new CertificateClient(smNative, { projectId: "my-gcp-project" });
 
 await secrets.withAuditActor({ actor: "payments-api", oid: "svc-payments" }, async () => {
+  await secrets.createSecret({ Name: "prod/db/password", SecretString: "s3cr3t" });
   const secret = await secrets.getSecretValue({ SecretId: "prod/db/password" });
+  await ssm.putParameter({ Name: "/prod/api/endpoint", Value: "https://api.example.com", Type: "String" });
   const param = await ssm.getParameter({ Name: "/prod/api/endpoint", WithDecryption: true });
   console.log(secret["Name"], param["Parameter"]);
+
+  await kvSecrets.setSecret("api-token", "tok-value");
+  const kvSecret = await kvSecrets.getSecret("api-token");
+  console.log("Key Vault secret:", kvSecret.name);
+  void kvKeys;
+  void kvCerts;
 
   await appConfig.setConfigurationSetting({
     key: "feature.checkout",
@@ -72,8 +86,13 @@ console.log(Boolean(secrets.native), Boolean(kms.native));
 
 ## Key Exports & Features
 
-- **Clients:** `SecretsManagerClient` (`getSecretValue`, `putSecretValue`), `SSMClient` (`getParameter`), `KMSClient` (`encrypt`, `decrypt`, `generateDataKey`), `ConfigurationClient` (`setConfigurationSetting`, `getConfigurationSetting`, `setReadOnly`, `deleteConfigurationSetting`).
-- **Helpers & Types:** `SecretsBridgeOptions`, `ConfigurationSetting`, `SecretsKmsError`, `appConfigSecretId`, `normalizeSecretName`, `canonicalAad`, `wrapGkms`, `unwrapGkms`, `PrincipalCache`.
+- **Clients (20 GA Operations):**
+  - **AWS Secrets Manager (`SecretsManagerClient`):** `createSecret`, `putSecretValue`, `getSecretValue`, `deleteSecret`
+  - **AWS SSM Parameter Store (`SSMClient`):** `putParameter`, `getParameter`, `deleteParameter`
+  - **AWS KMS (`KMSClient`):** `encrypt`, `decrypt`, `generateDataKey`, `sign`
+  - **Azure Key Vault (`SecretClient`, `KeyClient`, `CertificateClient`):** `SecretClient.setSecret`, `SecretClient.getSecret`, `KeyClient.getKey`, `KeyClient.sign`, `CertificateClient.getCertificate`
+  - **Azure App Configuration (`ConfigurationClient`):** `setConfigurationSetting`, `getConfigurationSetting`, `setReadOnly`, `deleteConfigurationSetting`
+- **Helpers & Types:** `SecretsBridgeOptions`, `SSMParameterType`, `ConfigurationSetting`, `SecretsKmsError`, `KeyVaultError`, `appConfigSecretId`, `normalizeSecretName`, `canonicalAad`, `wrapGkms`, `unwrapGkms`, `PrincipalCache`.
 - **Native Tier-A Bridge:** Uses `@cloud-migration-bridges/core` for `SchemaMode`, `BridgeClient.native`, `withAuditActor`, `forAuditActor`, and principal-isolated caching (`PrincipalCache`) without Wasm kernel overhead.
 
 ## Testing

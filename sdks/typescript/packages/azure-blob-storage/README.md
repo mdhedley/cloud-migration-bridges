@@ -1,6 +1,6 @@
 # @cloud-migration-bridges/azure-blob-storage
 
-Stage 2 source-compatible Azure Blob Storage (`@azure/storage-blob`) TypeScript wrapper backed directly by Cloud Storage (`@google-cloud/storage`) with block staging, compose commit, leases, CRC64NVME/MD5 checksums, and 4-layer audit attribution.
+**Maturity: GA (`0.5.2`)** — Stage 2 source-compatible Azure Blob Storage (`@azure/storage-blob`) TypeScript wrapper backed directly by Cloud Storage (`@google-cloud/storage`) with block staging, compose commit, access tiers, leases, CRC64NVME/MD5 checksums, and 4-layer audit attribution.
 
 ## Installation
 
@@ -62,8 +62,8 @@ console.log("Containers:", buckets, serviceClient.native.projectId);
 
 ## Key Exports & Features
 
-- **Clients:** `BlobServiceClient` (`getContainerClient`, `listContainers`), `ContainerClient` (`getBlobClient`, `listBlobs`), `BlobClient` (`uploadData`, `downloadToBuffer`, `stageBlock`, `commitBlockList`, `uploadPages`), `BlobLeaseClient` (`acquire`, `release`).
-- **Checksums, SAS & Errors:** `crc64NvmeBigInt`, `crc64NvmeAzureB64`, `md5B64`, `signUserDelegationSasQuery`, `AzureBlobError`.
+- **Clients:** `BlobServiceClient` (`getContainerClient`, `listContainers`), `ContainerClient` (`getBlobClient`, `listBlobs`, `uploadBlob`, `downloadBlob`, `deleteBlob`), `BlobClient` (`uploadData`, `downloadToBuffer`, `deleteBlob`, `stageBlock`, `commitBlockList`, `uploadPages`, `setAccessTier`, `setStandardBlobTier`, `acquireLease`), `BlobLeaseClient` (`id`, `acquire`, `renew`, `change`, `release`).
+- **Checksums, SAS & Errors:** `crc64NvmeBigInt`, `crc64NvmeAzureB64`, `md5B64`, `signUserDelegationSasQuery`, `AzureBlobError`, `mapGcsError`.
 - **Native Tier-A Bridge:** Uses `@cloud-migration-bridges/core` for `SchemaMode`, `BridgeClient.native`, `withAuditActor`, `forAuditActor`, and GCS custom audit metadata (`x-goog-custom-audit-*`) without Wasm kernel overhead.
 
 ## Testing

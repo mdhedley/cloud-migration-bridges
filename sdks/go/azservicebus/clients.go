@@ -2,9 +2,12 @@ package azservicebus
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +25,82 @@ const (
 	MaxSBMessageBytes           = 1_048_576
 	MaxQueueMessageBytes        = 65_536
 	MaxPubSubAckDeadlineSeconds = 600
+	MaxPubSubAttrValueBytes     = 1024
 	DefaultLockDurationSeconds  = 60
 )
+
+type strictEnvelopePayload struct {
+	BodyB64    string                  `json:"body_b64"`
+	Properties sbcore.BrokerProperties `json:"properties"`
+	AppProps   map[string]any          `json:"app_props"`
+}
+
+func encodeStrictEnvelope(msg Message, messageID string) ([]byte, error) {
+	props := sbcore.BrokerProperties{
+		MessageId:     messageID,
+		Subject:       msg.Subject,
+		Label:         msg.Subject,
+		ContentType:   msg.ContentType,
+		CorrelationId: msg.CorrelationID,
+		SessionId:     msg.SessionID,
+		PartitionKey:  msg.PartitionKey,
+		ReplyTo:       msg.ReplyTo,
+		To:            msg.To,
+	}
+	appProps := msg.ApplicationProperties
+	if appProps == nil {
+		appProps = map[string]any{}
+	}
+	env := strictEnvelopePayload{
+		BodyB64:    base64.StdEncoding.EncodeToString(msg.Body),
+		Properties: props,
+		AppProps:   appProps,
+	}
+	return json.Marshal(env)
+}
+
+func decodeStrictEnvelope(data []byte) ([]byte, sbcore.BrokerProperties, map[string]any, error) {
+	var env strictEnvelopePayload
+	if err := json.Unmarshal(data, &env); err != nil {
+		return nil, sbcore.BrokerProperties{}, nil, &BridgeError{
+			Code:       "InvalidArgument",
+			Message:    fmt.Sprintf("Invalid STRICT_ENVELOPE payload: %v", err),
+			StatusCode: 400,
+			Sentinel:   ErrInvalidArgument,
+			Cause:      err,
+		}
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMap); err != nil {
+		return nil, sbcore.BrokerProperties{}, nil, &BridgeError{
+			Code:       "InvalidArgument",
+			Message:    fmt.Sprintf("Invalid STRICT_ENVELOPE payload: %v", err),
+			StatusCode: 400,
+			Sentinel:   ErrInvalidArgument,
+			Cause:      err,
+		}
+	}
+	rawBodyField, hasBody := rawMap["body_b64"]
+	if !hasBody || len(rawBodyField) == 0 || rawBodyField[0] != '"' {
+		return nil, sbcore.BrokerProperties{}, nil, &BridgeError{
+			Code:       "InvalidArgument",
+			Message:    "Invalid STRICT_ENVELOPE payload: missing or non-string body_b64",
+			StatusCode: 400,
+			Sentinel:   ErrInvalidArgument,
+		}
+	}
+	body, err := base64.StdEncoding.DecodeString(env.BodyB64)
+	if err != nil {
+		return nil, sbcore.BrokerProperties{}, nil, &BridgeError{
+			Code:       "InvalidArgument",
+			Message:    fmt.Sprintf("Invalid STRICT_ENVELOPE payload: invalid base64 body_b64: %v", err),
+			StatusCode: 400,
+			Sentinel:   ErrInvalidArgument,
+			Cause:      err,
+		}
+	}
+	return body, env.Properties, env.AppProps, nil
+}
 
 type PulledMessage struct {
 	AckID           string
@@ -362,15 +439,29 @@ func (s *Sender) SendMessages(ctx context.Context, messages []Message) ([]string
 		if msg.To != "" {
 			attrs["_sb_to"] = msg.To
 		}
+		strictMode := s.client.SchemaMode() == core.StrictEnvelope
 		for k, v := range msg.ApplicationProperties {
-			attrs[k] = fmt.Sprint(v)
+			vs := fmt.Sprint(v)
+			if strictMode && len(vs) > MaxPubSubAttrValueBytes {
+				continue
+			}
+			attrs[k] = vs
+		}
+		payload := msg.Body
+		if strictMode {
+			encoded, err := encodeStrictEnvelope(msg, mid)
+			if err != nil {
+				return nil, &BridgeError{Code: "InvalidArgument", Message: fmt.Sprintf("encode STRICT_ENVELOPE: %v", err), StatusCode: 400, Sentinel: ErrInvalidArgument, Cause: err}
+			}
+			payload = encoded
+			attrs["_bridge_envelope"] = "strict"
 		}
 		callCtx, stamped := s.client.stampAttributes(ctx, attrs, "SendMessage")
 		ordKey := msg.SessionID
 		if ordKey == "" {
 			ordKey = msg.PartitionKey
 		}
-		id, err := s.client.transport.Publish(callCtx, topicPath, msg.Body, stamped, ordKey)
+		id, err := s.client.transport.Publish(callCtx, topicPath, payload, stamped, ordKey)
 		if err != nil {
 			return nil, MapPubSubError(err)
 		}
@@ -450,7 +541,20 @@ func (r *Receiver) ReceiveMessages(ctx context.Context, maxMessages int32) ([]Re
 	clamped := ClampAckDeadline(r.lockDurationSeconds)
 	out := make([]ReceivedMessage, 0, len(pulled))
 	for _, rm := range pulled {
+		body := rm.Data
+		var envProps sbcore.BrokerProperties
+		var envAppProps map[string]any
+		if rm.Attributes["_bridge_envelope"] == "strict" {
+			var err error
+			body, envProps, envAppProps, err = decodeStrictEnvelope(rm.Data)
+			if err != nil {
+				return nil, err
+			}
+		}
 		msgSession := rm.Attributes["_sb_session_id"]
+		if msgSession == "" {
+			msgSession = envProps.SessionId
+		}
 		if msgSession == "" {
 			msgSession = rm.OrderingKey
 		}
@@ -471,30 +575,73 @@ func (r *Receiver) ReceiveMessages(ctx context.Context, maxMessages int32) ([]Re
 		r.client.mu.Unlock()
 
 		appProps := make(map[string]string)
+		for k, v := range envAppProps {
+			if sbcore.IsInternalSBAttribute(k) {
+				continue
+			}
+			appProps[k] = fmt.Sprint(v)
+		}
 		for k, v := range rm.Attributes {
 			if sbcore.IsInternalSBAttribute(k) {
 				continue
 			}
-			appProps[k] = v
+			if _, exists := appProps[k]; !exists {
+				appProps[k] = v
+			}
 		}
-		msgID := rm.Attributes["_sb_id"]
+		msgID := envProps.MessageId
+		if msgID == "" {
+			msgID = rm.Attributes["_sb_id"]
+		}
+		if msgID == "" {
+			msgID = rm.Attributes["ce-id"]
+		}
 		if msgID == "" {
 			msgID = rm.MessageID
+		}
+		subject := envProps.Subject
+		if subject == "" {
+			subject = envProps.Label
+		}
+		if subject == "" {
+			subject = rm.Attributes["_sb_subject"]
+		}
+		if subject == "" {
+			subject = rm.Attributes["ce-subject"]
+		}
+		contentType := envProps.ContentType
+		if contentType == "" {
+			contentType = rm.Attributes["content-type"]
+		}
+		correlationID := envProps.CorrelationId
+		if correlationID == "" {
+			correlationID = rm.Attributes["correlation-id"]
+		}
+		seqNum := envProps.SequenceNumber
+		if seqNum <= 0 {
+			if rawSeq := rm.Attributes["_sb_seq"]; rawSeq != "" {
+				if parsedSeq, err := strconv.ParseInt(rawSeq, 10, 64); err == nil && parsedSeq > 0 {
+					seqNum = parsedSeq
+				}
+			}
+		}
+		if seqNum <= 0 {
+			seqNum = time.Now().UnixMicro()
 		}
 		dc := rm.DeliveryAttempt
 		if dc < 1 {
 			dc = 1
 		}
 		out = append(out, ReceivedMessage{
-			Body:                  rm.Data,
+			Body:                  body,
 			MessageID:             msgID,
 			LockToken:             lockToken,
 			DeliveryTag:           deliveryTag,
-			SequenceNumber:        time.Now().UnixMicro(),
+			SequenceNumber:        seqNum,
 			DeliveryCount:         dc,
-			Subject:               rm.Attributes["_sb_subject"],
-			ContentType:           rm.Attributes["content-type"],
-			CorrelationID:         rm.Attributes["correlation-id"],
+			Subject:               subject,
+			ContentType:           contentType,
+			CorrelationID:         correlationID,
 			SessionID:             msgSession,
 			ApplicationProperties: appProps,
 		})

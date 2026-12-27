@@ -390,15 +390,23 @@ def probe_azure_cosmos(
             {
                 "location": location,
                 "kind": "GlobalDocumentDB",
-                "database_account_offer_type": "Standard",
-                "capabilities": [{"name": "EnableServerless"}],
-                "locations": [{"location_name": location, "failover_priority": 0}],
+                "properties": {
+                    "databaseAccountOfferType": "Standard",
+                    "capabilities": [{"name": "EnableServerless"}],
+                    "locations": [{"locationName": location, "failoverPriority": 0}],
+                },
             },
         )
         acct = poller.result()
         keys = cosmos_mgmt.database_accounts.list_keys(rg, acct_name)
         master_key = keys.primary_master_key
-        client = CosmosClient(acct.document_endpoint, credential=master_key)
+        acct_props = getattr(acct, "properties", None)
+        doc_endpoint = getattr(acct, "document_endpoint", None) or (
+            getattr(acct_props, "document_endpoint", None) if acct_props is not None else None
+        )
+        if not doc_endpoint:
+            raise RuntimeError(f"Cosmos DB account {acct_name} response missing document_endpoint")
+        client = CosmosClient(doc_endpoint, credential=master_key)
         db = client.create_database_if_not_exists("vec-db")
         container = db.create_container_if_not_exists(id="items", partition_key=PartitionKey(path="/pk"))
 
@@ -559,11 +567,11 @@ def probe_azure_keyvault(
             {
                 "location": location,
                 "properties": {
-                    "tenant_id": tenant_id,
+                    "tenantId": tenant_id,
                     "sku": {"family": "A", "name": "standard"},
-                    "enable_rbac_authorization": True,
-                    "enable_soft_delete": True,
-                    "soft_delete_retention_in_days": 7,
+                    "enableRbacAuthorization": True,
+                    "enableSoftDelete": True,
+                    "softDeleteRetentionInDays": 7,
                 },
             },
         ).result()

@@ -370,3 +370,130 @@ func TestRealPubSubClientPublishWithSessionAndPartitionOrderingKey(t *testing.T)
 		t.Fatalf("expected second RPC OrderingKey=pk-1, got %q", got)
 	}
 }
+
+type fakeStrictTransport struct {
+	published []struct {
+		data  []byte
+		attrs map[string]string
+		ord   string
+	}
+	pulled []PulledMessage
+}
+
+func (f *fakeStrictTransport) CreateTopic(context.Context, string) error { return nil }
+func (f *fakeStrictTransport) CreateSubscription(context.Context, string, string, bool) error {
+	return nil
+}
+func (f *fakeStrictTransport) Publish(_ context.Context, _ string, data []byte, attrs map[string]string, ord string) (string, error) {
+	cp := make(map[string]string, len(attrs))
+	for k, v := range attrs {
+		cp[k] = v
+	}
+	f.published = append(f.published, struct {
+		data  []byte
+		attrs map[string]string
+		ord   string
+	}{data: append([]byte(nil), data...), attrs: cp, ord: ord})
+	return "msg-strict-1", nil
+}
+func (f *fakeStrictTransport) Pull(context.Context, string, int32) ([]PulledMessage, error) {
+	return f.pulled, nil
+}
+func (f *fakeStrictTransport) ModifyAckDeadline(context.Context, string, []string, int32) error {
+	return nil
+}
+func (f *fakeStrictTransport) Acknowledge(context.Context, string, []string) error { return nil }
+
+func TestStrictEnvelopeRoundTripAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	tr := &fakeStrictTransport{}
+	client, err := NewClient(ctx, ClientOptions{
+		ProjectID:  "p",
+		SchemaMode: core.StrictEnvelope,
+		Transport:  tr,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	largeVal := ""
+	for i := 0; i < 1500; i++ {
+		largeVal += "x"
+	}
+	rawBody := []byte{0x00, 0x01, 0xfe, 0xff, 'o', 'k'}
+	sender := client.NewSender("orders")
+	ids, err := sender.SendMessages(ctx, []Message{{
+		Body:          rawBody,
+		MessageID:     "mid-155",
+		Subject:       "order.created",
+		ContentType:   "application/octet-stream",
+		CorrelationID: "corr-155",
+		SessionID:     "sess-155",
+		PartitionKey:  "pk-155",
+		ReplyTo:       "replies",
+		To:            "orders",
+		ApplicationProperties: map[string]any{
+			"small": "ok",
+			"big":   largeVal,
+		},
+	}})
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("SendMessages failed: ids=%v err=%v", ids, err)
+	}
+	pub := tr.published[0]
+	if pub.attrs["_bridge_envelope"] != "strict" {
+		t.Fatalf("missing _bridge_envelope=strict, got %v", pub.attrs)
+	}
+	if _, exists := pub.attrs["big"]; exists {
+		t.Fatalf(">1KB app property should not be mirrored into Pub/Sub attrs")
+	}
+	if pub.attrs["small"] != "ok" {
+		t.Fatalf("expected small attr mirrored, got %q", pub.attrs["small"])
+	}
+
+	// Receive transparently in both STRICT_ENVELOPE and BILINGUAL_NATIVE modes.
+	for _, mode := range []core.SchemaMode{core.StrictEnvelope, core.BilingualNative} {
+		rtr := &fakeStrictTransport{pulled: []PulledMessage{{
+			AckID:           "ack-1",
+			MessageID:       "ps-1",
+			Data:            pub.data,
+			Attributes:      map[string]string{"_bridge_envelope": "strict", "extra": "attr"},
+			DeliveryAttempt: 2,
+		}}}
+		rc, err := NewClient(ctx, ClientOptions{ProjectID: "p", SchemaMode: mode, Transport: rtr})
+		if err != nil {
+			t.Fatalf("NewClient(%s): %v", mode, err)
+		}
+		got, err := rc.NewReceiverForQueue("orders", 60, "sess-155").ReceiveMessages(ctx, 1)
+		_ = rc.Close()
+		if err != nil || len(got) != 1 {
+			t.Fatalf("ReceiveMessages(%s) failed: got=%v err=%v", mode, got, err)
+		}
+		if string(got[0].Body) != string(rawBody) {
+			t.Fatalf("body mismatch: got %x want %x", got[0].Body, rawBody)
+		}
+		if got[0].MessageID != "mid-155" || got[0].Subject != "order.created" || got[0].SessionID != "sess-155" {
+			t.Fatalf("metadata mismatch: %+v", got[0])
+		}
+		if got[0].ApplicationProperties["big"] != largeVal || got[0].ApplicationProperties["extra"] != "attr" {
+			t.Fatalf("appProps mismatch: len(big)=%d extra=%q", len(got[0].ApplicationProperties["big"]), got[0].ApplicationProperties["extra"])
+		}
+	}
+
+	// Corrupt envelope fails closed.
+	btr := &fakeStrictTransport{pulled: []PulledMessage{{
+		AckID:      "ack-bad",
+		MessageID:  "ps-bad",
+		Data:       []byte("{corrupt"),
+		Attributes: map[string]string{"_bridge_envelope": "strict"},
+	}}}
+	bc, err := NewClient(ctx, ClientOptions{ProjectID: "p", SchemaMode: core.StrictEnvelope, Transport: btr})
+	if err != nil {
+		t.Fatalf("NewClient bad: %v", err)
+	}
+	defer bc.Close()
+	if _, err := bc.NewReceiverForQueue("orders", 60, "").ReceiveMessages(ctx, 1); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for corrupt envelope, got %v", err)
+	}
+}

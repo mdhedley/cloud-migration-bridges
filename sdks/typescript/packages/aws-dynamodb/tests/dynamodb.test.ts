@@ -1,4 +1,4 @@
-import { Firestore } from "@google-cloud/firestore";
+import { FieldPath, Firestore } from "@google-cloud/firestore";
 import { SchemaMode, createAuditActor } from "@cloud-migration-bridges/core";
 import { describe, expect, it } from "vitest";
 import {
@@ -12,6 +12,8 @@ import {
   MAX_DYNAMODB_ITEM_BYTES,
   PutCommand,
   PutItemCommand,
+  QueryCommand,
+  ScanCommand,
   TransactionCanceledException,
   TransactWriteItemsCommand,
   UpdateCommand,
@@ -342,5 +344,259 @@ describe("@cloud-migration-bridges/aws-dynamodb", () => {
     expect(Object.getPrototypeOf(marshaled)).toBe(Object.prototype);
     expect(Object.prototype.hasOwnProperty.call(marshaled, "__proto__")).toBe(true);
     expect(marshaled["__proto__"]).toEqual({ M: { polluted: { BOOL: true } } });
+  });
+
+  it("paginates query/scan with pre-filter Limit, LastEvaluatedKey, and bounded Firestore pushdown", async () => {
+    class PushdownFakeFirestore {
+      readonly cols = new Map<string, Map<string, Record<string, unknown>>>();
+      docsRead = 0;
+
+      collection(name: string) {
+        let store = this.cols.get(name);
+        if (!store) {
+          store = new Map();
+          this.cols.set(name, store);
+        }
+        const self = this;
+        const makeQuery = (
+          filters: Array<{ op: string; bound: string }>,
+          desc: boolean,
+          limitVal?: number,
+        ) => ({
+          where(fp: unknown, op: string, val: unknown) {
+            expect(fp).toEqual(FieldPath.documentId());
+            const bound = typeof val === "object" && val !== null && "id" in val ? String((val as { id: string }).id) : String(val);
+            return makeQuery([...filters, { op, bound }], desc, limitVal);
+          },
+          orderBy(fp: unknown, dir?: "asc" | "desc") {
+            expect(fp).toEqual(FieldPath.documentId());
+            return makeQuery(filters, dir === "desc", limitVal);
+          },
+          limit(n: number) {
+            return makeQuery(filters, desc, n);
+          },
+          async get() {
+            let entries = [...store.entries()].filter(([id]) =>
+              filters.every(({ op, bound }) => {
+                if (op === ">=") return id >= bound;
+                if (op === ">") return id > bound;
+                if (op === "<=") return id <= bound;
+                if (op === "<") return id < bound;
+                return false;
+              }),
+            );
+            entries.sort(([a], [b]) => (desc ? (a < b ? 1 : a > b ? -1 : 0) : a < b ? -1 : a > b ? 1 : 0));
+            if (limitVal !== undefined) entries = entries.slice(0, limitVal);
+            self.docsRead += entries.length;
+            return {
+              docs: entries.map(([id, data]) => ({
+                id,
+                exists: true,
+                data: () => structuredClone(data),
+              })),
+            };
+          },
+        });
+
+        return {
+          doc(id: string) {
+            return {
+              id,
+              async get() {
+                const d = store.get(id);
+                return { id, exists: d !== undefined, data: () => (d ? structuredClone(d) : undefined) };
+              },
+              async set(data: Record<string, unknown>) {
+                store.set(id, structuredClone(data));
+              },
+              async delete() {
+                store.delete(id);
+              },
+            };
+          },
+          where(fp: unknown, op: string, val: unknown) {
+            return makeQuery([], false).where(fp, op, val);
+          },
+          orderBy(fp: unknown, dir?: "asc" | "desc") {
+            return makeQuery([], false).orderBy(fp, dir);
+          },
+          limit(n: number) {
+            return makeQuery([], false).limit(n);
+          },
+          async get(): Promise<never> {
+            throw new Error("Unbounded collection.get() must not be called when pushdown methods exist");
+          },
+        };
+      }
+    }
+
+    const fakeFs = new PushdownFakeFirestore();
+    const client = new DynamoDBBridgeClient({
+      projectId: "p",
+      firestore: fakeFs as unknown as Firestore,
+    });
+
+    for (let i = 0; i < 50; i++) {
+      const sk = String(i).padStart(3, "0");
+      const status = i === 2 || i === 3 || i === 5 || i === 49 ? "keep" : "skip";
+      await client.send(
+        new PutItemCommand({
+          TableName: "Events",
+          Item: { PK: { S: "U1" }, SK: { S: sk }, status: { S: status } },
+        }),
+      );
+    }
+    for (let i = 0; i < 2; i++) {
+      await client.send(
+        new PutItemCommand({
+          TableName: "Events",
+          Item: { PK: { S: "U2" }, SK: { S: String(i).padStart(3, "0") }, status: { S: "keep" } },
+        }),
+      );
+    }
+
+    fakeFs.docsRead = 0;
+    const p1 = await client.send(
+      new QueryCommand({
+        TableName: "Events",
+        KeyConditionExpression: "PK = :pk",
+        FilterExpression: "#s = :keep",
+        ExpressionAttributeNames: { "#s": "status" },
+        ExpressionAttributeValues: { ":pk": { S: "U1" }, ":keep": { S: "keep" } },
+        Limit: 2,
+      }),
+    );
+    expect(p1["Items"]).toEqual([]);
+    expect(p1["Count"]).toBe(0);
+    expect(p1["ScannedCount"]).toBe(2);
+    expect(p1["LastEvaluatedKey"]).toEqual({ PK: { S: "U1" }, SK: { S: "001" } });
+    expect(fakeFs.docsRead).toBe(3);
+
+    const seenSks: string[] = [];
+    let esk = p1["LastEvaluatedKey"] as AttributeValueMap | undefined;
+    while (esk) {
+      const resp = await client.send(
+        new QueryCommand({
+          TableName: "Events",
+          KeyConditionExpression: "PK = :pk",
+          FilterExpression: "#s = :keep",
+          ExpressionAttributeNames: { "#s": "status" },
+          ExpressionAttributeValues: { ":pk": { S: "U1" }, ":keep": { S: "keep" } },
+          ExclusiveStartKey: esk,
+          Limit: 2,
+        }),
+      );
+      for (const it of resp["Items"] as AttributeValueMap[]) {
+        seenSks.push((it["SK"] as { S: string }).S);
+      }
+      esk = resp["LastEvaluatedKey"] as AttributeValueMap | undefined;
+    }
+    expect(seenSks).toEqual(["002", "003", "005", "049"]);
+
+    // Reverse pagination (ScanIndexForward: false)
+    const revSks: string[] = [];
+    esk = undefined;
+    while (true) {
+      const resp = await client.send(
+        new QueryCommand({
+          TableName: "Events",
+          KeyConditionExpression: "PK = :pk",
+          FilterExpression: "#s = :keep",
+          ExpressionAttributeNames: { "#s": "status" },
+          ExpressionAttributeValues: { ":pk": { S: "U1" }, ":keep": { S: "keep" } },
+          ExclusiveStartKey: esk,
+          Limit: 5,
+          ScanIndexForward: false,
+        }),
+      );
+      for (const it of resp["Items"] as AttributeValueMap[]) {
+        revSks.push((it["SK"] as { S: string }).S);
+      }
+      esk = resp["LastEvaluatedKey"] as AttributeValueMap | undefined;
+      if (!esk) break;
+    }
+    expect(revSks).toEqual(["049", "005", "003", "002"]);
+
+    // Scan pagination with pre-filter Limit & empty first page still returning cursor
+    fakeFs.docsRead = 0;
+    const sp1 = await client.send(
+      new ScanCommand({
+        TableName: "Events",
+        FilterExpression: "#s = :keep",
+        ExpressionAttributeNames: { "#s": "status" },
+        ExpressionAttributeValues: { ":keep": { S: "keep" } },
+        Limit: 2,
+      }),
+    );
+    expect(sp1["Items"]).toEqual([]);
+    expect(sp1["ScannedCount"]).toBe(2);
+    expect(sp1["LastEvaluatedKey"]).toEqual({ PK: { S: "U1" }, SK: { S: "001" } });
+    expect(fakeFs.docsRead).toBe(3);
+
+    const scanKeys: Array<[string, string]> = [];
+    esk = sp1["LastEvaluatedKey"] as AttributeValueMap | undefined;
+    while (esk) {
+      const sr = await client.send(
+        new ScanCommand({
+          TableName: "Events",
+          FilterExpression: "#s = :keep",
+          ExpressionAttributeNames: { "#s": "status" },
+          ExpressionAttributeValues: { ":keep": { S: "keep" } },
+          ExclusiveStartKey: esk,
+          Limit: 10,
+        }),
+      );
+      for (const it of sr["Items"] as AttributeValueMap[]) {
+        scanKeys.push([(it["PK"] as { S: string }).S, (it["SK"] as { S: string }).S]);
+      }
+      esk = sr["LastEvaluatedKey"] as AttributeValueMap | undefined;
+    }
+    expect(scanKeys).toEqual([
+      ["U1", "002"],
+      ["U1", "003"],
+      ["U1", "005"],
+      ["U1", "049"],
+      ["U2", "000"],
+      ["U2", "001"],
+    ]);
+
+    // Pre-read scan cap
+    const prevCap = process.env["BRIDGE_MAX_RESIDUAL_SCAN_DOCS"];
+    process.env["BRIDGE_MAX_RESIDUAL_SCAN_DOCS"] = "5";
+    try {
+      fakeFs.docsRead = 0;
+      await expect(client.send(new ScanCommand({ TableName: "Events" }))).rejects.toBeInstanceOf(
+        ValidationException,
+      );
+      expect(fakeFs.docsRead).toBe(6);
+    } finally {
+      if (prevCap === undefined) delete process.env["BRIDGE_MAX_RESIDUAL_SCAN_DOCS"];
+      else process.env["BRIDGE_MAX_RESIDUAL_SCAN_DOCS"] = prevCap;
+    }
+
+    // DocumentClient unmarshals LastEvaluatedKey and marshals ExclusiveStartKey
+    const docClient = DynamoDBBridgeDocumentClient.from({
+      projectId: "p",
+      firestore: fakeFs as unknown as Firestore,
+    });
+    const dp1 = await docClient.send(
+      new QueryCommand({
+        TableName: "Events",
+        KeyConditionExpression: "PK = :pk",
+        ExpressionAttributeValues: { ":pk": "U1" },
+        Limit: 2,
+      }),
+    );
+    expect(dp1["LastEvaluatedKey"]).toEqual({ PK: "U1", SK: "001" });
+    const dp2 = await docClient.send(
+      new QueryCommand({
+        TableName: "Events",
+        KeyConditionExpression: "PK = :pk",
+        ExpressionAttributeValues: { ":pk": "U1" },
+        ExclusiveStartKey: dp1["LastEvaluatedKey"] as Record<string, unknown>,
+        Limit: 2,
+      }),
+    );
+    expect((dp2["Items"] as Array<Record<string, unknown>>).map((it) => it["SK"])).toEqual(["002", "003"]);
   });
 });

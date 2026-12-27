@@ -31,13 +31,16 @@ import io.github.mdhedley.cloudmigrationbridges.core.AuditHeaderOptions;
 import io.github.mdhedley.cloudmigrationbridges.core.AuditHeaders;
 import io.github.mdhedley.cloudmigrationbridges.core.BridgeClient;
 import io.github.mdhedley.cloudmigrationbridges.core.SchemaMode;
+import io.github.mdhedley.cloudmigrationbridges.core.wasm.BatchCodec;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -54,9 +57,177 @@ import java.util.concurrent.TimeUnit;
 public final class GcpServiceBusClient extends BridgeClient<TopicAdminClient> implements AutoCloseable {
     public static final int MAX_MESSAGE_BYTES = 1_048_576;
     public static final int MAX_PUBSUB_ACK_DEADLINE_SECONDS = 600;
+    public static final int MAX_PUBSUB_ATTR_VALUE_BYTES = 1024;
     public static final int DEFAULT_LOCK_DURATION_SECONDS = 60;
 
     private record LockEntry(String subscriptionPath, String ackId) {}
+
+    private record StrictEnvelope(byte[] body, Map<String, Object> properties, Map<String, Object> appProps) {}
+
+    private static byte[] encodeStrictEnvelope(ServiceBusMessage msg, byte[] rawBody, String messageId) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("MessageId", messageId);
+        if (msg.subject() != null && !msg.subject().isEmpty()) {
+            props.put("Subject", msg.subject());
+            props.put("Label", msg.subject());
+        }
+        if (msg.contentType() != null && !msg.contentType().isEmpty()) {
+            props.put("ContentType", msg.contentType());
+        }
+        if (msg.correlationId() != null && !msg.correlationId().isEmpty()) {
+            props.put("CorrelationId", msg.correlationId());
+        }
+        if (msg.sessionId() != null && !msg.sessionId().isEmpty()) {
+            props.put("SessionId", msg.sessionId());
+        }
+        if (msg.partitionKey() != null && !msg.partitionKey().isEmpty()) {
+            props.put("PartitionKey", msg.partitionKey());
+        }
+        if (msg.replyTo() != null && !msg.replyTo().isEmpty()) {
+            props.put("ReplyTo", msg.replyTo());
+        }
+        if (msg.to() != null && !msg.to().isEmpty()) {
+            props.put("To", msg.to());
+        }
+        Map<String, Object> envelope = new LinkedHashMap<>();
+        envelope.put("body_b64", Base64.getEncoder().encodeToString(rawBody));
+        envelope.put("properties", props);
+        envelope.put("app_props", msg.applicationProperties());
+        StringBuilder sb = new StringBuilder(256);
+        appendJsonValue(sb, envelope);
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static StrictEnvelope decodeStrictEnvelope(byte[] rawData) {
+        Object parsed;
+        try {
+            parsed = BatchCodec.decodeRawJsonLossless(rawData);
+        } catch (RuntimeException ex) {
+            throw new ServiceBusBridgeException.InvalidArgumentException(
+                    "Invalid STRICT_ENVELOPE payload: " + ex.getMessage(), ex);
+        }
+        if (!(parsed instanceof Map<?, ?> map)) {
+            throw new ServiceBusBridgeException.InvalidArgumentException(
+                    "Invalid STRICT_ENVELOPE payload: expected JSON object.", null);
+        }
+        Object bodyB64Obj = map.get("body_b64");
+        if (!(bodyB64Obj instanceof String bodyB64)) {
+            throw new ServiceBusBridgeException.InvalidArgumentException(
+                    "Invalid STRICT_ENVELOPE payload: missing or non-string body_b64.", null);
+        }
+        byte[] body;
+        try {
+            body = Base64.getDecoder().decode(bodyB64);
+        } catch (IllegalArgumentException ex) {
+            throw new ServiceBusBridgeException.InvalidArgumentException(
+                    "Invalid STRICT_ENVELOPE payload: invalid base64 body_b64: " + ex.getMessage(), ex);
+        }
+        Map<String, Object> props = map.get("properties") instanceof Map<?, ?> pm
+                ? (Map<String, Object>) pm
+                : Map.of();
+        Map<String, Object> appProps = map.get("app_props") instanceof Map<?, ?> am
+                ? (Map<String, Object>) am
+                : Map.of();
+        return new StrictEnvelope(body, props, appProps);
+    }
+
+    private static void appendJsonValue(StringBuilder sb, Object value) {
+        if (value == null) {
+            sb.append("null");
+        } else if (value instanceof Boolean || value instanceof Number) {
+            sb.append(value);
+        } else if (value instanceof String s) {
+            appendJsonString(sb, s);
+        } else if (value instanceof Map<?, ?> map) {
+            sb.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                appendJsonString(sb, String.valueOf(e.getKey()));
+                sb.append(':');
+                appendJsonValue(sb, e.getValue());
+            }
+            sb.append('}');
+        } else if (value instanceof Iterable<?> iter) {
+            sb.append('[');
+            boolean first = true;
+            for (Object el : iter) {
+                if (!first) {
+                    sb.append(',');
+                }
+                first = false;
+                appendJsonValue(sb, el);
+            }
+            sb.append(']');
+        } else {
+            appendJsonString(sb, String.valueOf(value));
+        }
+    }
+
+    private static void appendJsonString(StringBuilder sb, String s) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        sb.append('"');
+    }
+
+    private static long parsePositiveLongOrDefault(String raw, long fallback) {
+        if (raw == null || raw.isEmpty()) {
+            return fallback;
+        }
+        long acc = 0L;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < '0' || c > '9') {
+                return fallback;
+            }
+            int digit = c - '0';
+            if (acc > (Long.MAX_VALUE - digit) / 10L) {
+                return fallback;
+            }
+            acc = acc * 10L + digit;
+        }
+        return acc > 0L ? acc : fallback;
+    }
+
+    private static String nonEmptyString(Object value) {
+        if (value instanceof String s && !s.isEmpty()) {
+            return s;
+        }
+        return null;
+    }
+
+    private static long positiveLongProp(Object value) {
+        if (value instanceof Number n) {
+            long lv = n.longValue();
+            return lv > 0L ? lv : 0L;
+        }
+        if (value instanceof String s) {
+            return parsePositiveLongOrDefault(s, 0L);
+        }
+        return 0L;
+    }
 
     private final SubscriberStub subscriberStub;
     private final ManagedChannel managedChannel;
@@ -285,11 +456,23 @@ public final class GcpServiceBusClient extends BridgeClient<TopicAdminClient> im
                 if (msg.to() != null) {
                     attrs.put("_sb_to", msg.to());
                 }
-                msg.applicationProperties().forEach((k, v) -> attrs.put(k, String.valueOf(v)));
+                boolean strictMode = client.schemaMode().isStrictEnvelope();
+                msg.applicationProperties().forEach((k, v) -> {
+                    String valStr = String.valueOf(v);
+                    if (strictMode && valStr.getBytes(StandardCharsets.UTF_8).length > MAX_PUBSUB_ATTR_VALUE_BYTES) {
+                        return;
+                    }
+                    attrs.put(k, valStr);
+                });
+                byte[] payload = body;
+                if (strictMode) {
+                    payload = encodeStrictEnvelope(msg, body, mid);
+                    attrs.put("_bridge_envelope", "strict");
+                }
                 Map<String, String> stamped = client.stampAttributes(attrs, "SendMessage");
 
                 PubsubMessage.Builder pb = PubsubMessage.newBuilder()
-                        .setData(ByteString.copyFrom(body))
+                        .setData(ByteString.copyFrom(payload))
                         .putAllAttributes(stamped);
                 String ord = msg.sessionId() != null ? msg.sessionId() : msg.partitionKey();
                 if (ord != null && !ord.isEmpty()) {
@@ -367,7 +550,22 @@ public final class GcpServiceBusClient extends BridgeClient<TopicAdminClient> im
             for (ReceivedMessage rm : resp.getReceivedMessagesList()) {
                 PubsubMessage msg = rm.getMessage();
                 Map<String, String> attrs = msg.getAttributesMap();
-                String msgSession = attrs.getOrDefault("_sb_session_id", msg.getOrderingKey());
+                byte[] body = msg.getData().toByteArray();
+                Map<String, Object> envProps = Map.of();
+                Map<String, Object> envAppProps = Map.of();
+                if ("strict".equals(attrs.get("_bridge_envelope"))) {
+                    StrictEnvelope env = decodeStrictEnvelope(body);
+                    body = env.body();
+                    envProps = env.properties();
+                    envAppProps = env.appProps();
+                }
+                String msgSession = attrs.get("_sb_session_id");
+                if (msgSession == null || msgSession.isEmpty()) {
+                    msgSession = nonEmptyString(envProps.get("SessionId"));
+                }
+                if (msgSession == null || msgSession.isEmpty()) {
+                    msgSession = msg.getOrderingKey();
+                }
                 if (sessionId != null && !sessionId.equals(msgSession)) {
                     try {
                         client.subscriberStub.modifyAckDeadlineCallable().call(
@@ -399,31 +597,51 @@ public final class GcpServiceBusClient extends BridgeClient<TopicAdminClient> im
                 client.locks.put(lockToken, new LockEntry(subPath, rm.getAckId()));
 
                 Map<String, String> appProps = new LinkedHashMap<>();
-                attrs.forEach((k, v) -> {
+                envAppProps.forEach((k, v) -> {
                     if (!isReservedApplicationProperty(k)) {
+                        appProps.put(k, String.valueOf(v));
+                    }
+                });
+                attrs.forEach((k, v) -> {
+                    if (!isReservedApplicationProperty(k) && !appProps.containsKey(k)) {
                         appProps.put(k, v);
                     }
                 });
 
-                long seq = System.currentTimeMillis();
-                String seqStr = attrs.get("_sb_seq");
-                if (seqStr != null && !seqStr.isEmpty()) {
-                    try {
-                        seq = Long.parseLong(seqStr);
-                    } catch (NumberFormatException ignored) {
-                    }
+                long seq = positiveLongProp(envProps.get("SequenceNumber"));
+                if (seq <= 0L) {
+                    seq = parsePositiveLongOrDefault(attrs.get("_sb_seq"), System.currentTimeMillis());
+                }
+                String resolvedMsgId = nonEmptyString(envProps.get("MessageId"));
+                if (resolvedMsgId == null) {
+                    resolvedMsgId = attrs.getOrDefault("_sb_id", attrs.getOrDefault("ce-id", msg.getMessageId()));
+                }
+                String resolvedSubject = nonEmptyString(envProps.get("Subject"));
+                if (resolvedSubject == null) {
+                    resolvedSubject = nonEmptyString(envProps.get("Label"));
+                }
+                if (resolvedSubject == null) {
+                    resolvedSubject = attrs.getOrDefault("_sb_subject", attrs.get("ce-subject"));
+                }
+                String resolvedContentType = nonEmptyString(envProps.get("ContentType"));
+                if (resolvedContentType == null) {
+                    resolvedContentType = attrs.get("content-type");
+                }
+                String resolvedCorrelationId = nonEmptyString(envProps.get("CorrelationId"));
+                if (resolvedCorrelationId == null) {
+                    resolvedCorrelationId = attrs.get("correlation-id");
                 }
 
                 out.add(new ServiceBusReceivedMessage(
-                        msg.getData().toByteArray(),
-                        attrs.getOrDefault("_sb_id", msg.getMessageId()),
+                        body,
+                        resolvedMsgId,
                         lockToken,
                         deliveryTag,
                         seq,
                         Math.max(1, rm.getDeliveryAttempt()),
-                        attrs.get("_sb_subject"),
-                        attrs.get("content-type"),
-                        attrs.get("correlation-id"),
+                        resolvedSubject,
+                        resolvedContentType,
+                        resolvedCorrelationId,
                         msgSession.isEmpty() ? null : msgSession,
                         appProps));
             }

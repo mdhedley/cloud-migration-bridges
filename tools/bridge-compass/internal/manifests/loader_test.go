@@ -191,29 +191,80 @@ func TestManifestStage2PerLanguageCoverageMetadata(t *testing.T) {
 	if !ok {
 		t.Fatalf("aws-dynamodb manifest not loaded")
 	}
-	if ddb.SDKIdentifiers.Go.Stage2Maturity != "preview" {
-		t.Fatalf("expected aws-dynamodb Go stage2Maturity=preview, got %q", ddb.SDKIdentifiers.Go.Stage2Maturity)
+	if ddb.SDKIdentifiers.Go.Stage2Maturity != "ga" {
+		t.Fatalf("expected aws-dynamodb Go stage2Maturity=ga, got %q", ddb.SDKIdentifiers.Go.Stage2Maturity)
 	}
-	if len(ddb.SDKIdentifiers.Go.Stage2ImplementedOperations) == 0 || len(ddb.SDKIdentifiers.Go.Stage2MissingOperations) == 0 {
-		t.Fatalf("expected non-empty Go aws-dynamodb implemented/missing operations: %+v", ddb.SDKIdentifiers.Go)
+	if strings.Contains(ddb.SDKIdentifiers.Go.Stage2WrapperPackage, "(preview)") {
+		t.Fatalf("unexpected (preview) in GA aws-dynamodb Go stage2WrapperPackage: %q", ddb.SDKIdentifiers.Go.Stage2WrapperPackage)
+	}
+	if len(ddb.SDKIdentifiers.Go.Stage2ImplementedOperations) < 8 {
+		t.Fatalf("expected >=8 Go aws-dynamodb implemented operations, got %+v", ddb.SDKIdentifiers.Go.Stage2ImplementedOperations)
+	}
+	if len(ddb.SDKIdentifiers.Go.Stage2MissingOperations) != 3 {
+		t.Fatalf("expected 3 Go aws-dynamodb missing operations (BatchGetItem/BatchWriteItem/TransactGetItems), got %+v", ddb.SDKIdentifiers.Go.Stage2MissingOperations)
+	}
+	if ddb.SDKIdentifiers.Java.Stage2Maturity != "ga" {
+		t.Fatalf("expected aws-dynamodb Java stage2Maturity=ga, got %q", ddb.SDKIdentifiers.Java.Stage2Maturity)
+	}
+	if strings.Contains(ddb.SDKIdentifiers.Java.Stage2WrapperPackage, "(preview)") {
+		t.Fatalf("expected aws-dynamodb Java stage2WrapperPackage without preview suffix, got %q", ddb.SDKIdentifiers.Java.Stage2WrapperPackage)
+	}
+	if len(ddb.SDKIdentifiers.Java.Stage2ImplementedOperations) < 8 || len(ddb.SDKIdentifiers.Java.Stage2MissingOperations) != 3 {
+		t.Fatalf("unexpected Java aws-dynamodb operations coverage: %+v", ddb.SDKIdentifiers.Java)
+	}
+	if ddb.SDKIdentifiers.CSharp.Stage2Maturity != "ga" {
+		t.Fatalf("expected aws-dynamodb C# stage2Maturity=ga, got %q", ddb.SDKIdentifiers.CSharp.Stage2Maturity)
+	}
+	if strings.Contains(ddb.SDKIdentifiers.CSharp.Stage2WrapperPackage, "(preview)") {
+		t.Fatalf("expected aws-dynamodb C# stage2WrapperPackage without (preview), got %q", ddb.SDKIdentifiers.CSharp.Stage2WrapperPackage)
+	}
+	if len(ddb.SDKIdentifiers.CSharp.Stage2ImplementedOperations) < 8 || len(ddb.SDKIdentifiers.CSharp.Stage2MissingOperations) != 3 {
+		t.Fatalf("unexpected C# aws-dynamodb operations metadata: %+v", ddb.SDKIdentifiers.CSharp)
 	}
 
 	stor, ok := byID["storage-s3-azureblob"]
 	if !ok {
 		t.Fatalf("storage-s3-azureblob manifest not loaded")
 	}
-	if stor.SDKIdentifiers.CSharp.Stage2Maturity != "preview" {
-		t.Fatalf("expected storage-s3-azureblob C# stage2Maturity=preview, got %q", stor.SDKIdentifiers.CSharp.Stage2Maturity)
+	if stor.SDKIdentifiers.TypeScript.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob TypeScript stage2Maturity=ga, got %q", stor.SDKIdentifiers.TypeScript.Stage2Maturity)
 	}
-	if stor.SDKIdentifiers.Go.Stage2Maturity != "preview" {
-		t.Fatalf("expected storage-s3-azureblob Go stage2Maturity=preview, got %q", stor.SDKIdentifiers.Go.Stage2Maturity)
+	if stor.SDKIdentifiers.Java.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob Java stage2Maturity=ga, got %q", stor.SDKIdentifiers.Java.Stage2Maturity)
+	}
+	if stor.SDKIdentifiers.CSharp.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob C# stage2Maturity=ga, got %q", stor.SDKIdentifiers.CSharp.Stage2Maturity)
+	}
+	if stor.SDKIdentifiers.Go.Stage2Maturity != "ga" {
+		t.Fatalf("expected storage-s3-azureblob Go stage2Maturity=ga, got %q", stor.SDKIdentifiers.Go.Stage2Maturity)
+	}
+	if len(stor.SDKIdentifiers.TypeScript.Stage2MissingOperations) != 0 ||
+		len(stor.SDKIdentifiers.Java.Stage2MissingOperations) != 0 ||
+		len(stor.SDKIdentifiers.CSharp.Stage2MissingOperations) != 0 ||
+		len(stor.SDKIdentifiers.Go.Stage2MissingOperations) != 0 {
+		t.Fatalf("expected empty Stage2MissingOperations for GA storage-s3-azureblob languages")
 	}
 
 	sk, ok := byID["secrets-kms-serverless"]
 	if !ok {
 		t.Fatalf("secrets-kms-serverless manifest not loaded")
 	}
-	if sk.SDKIdentifiers.CSharp.Stage2Maturity != "preview" {
-		t.Fatalf("expected secrets-kms-serverless C# stage2Maturity=preview, got %q", sk.SDKIdentifiers.CSharp.Stage2Maturity)
+	for _, lang := range []string{"python", "typescript", "java", "csharp", "go"} {
+		entry, found := sk.SDKIdentifiers.ByLanguage(lang)
+		if !found {
+			t.Fatalf("secrets-kms-serverless missing language %q", lang)
+		}
+		if entry.Stage2Maturity != "ga" {
+			t.Fatalf("expected secrets-kms-serverless %s stage2Maturity=ga, got %q", lang, entry.Stage2Maturity)
+		}
+		if strings.Contains(entry.Stage2WrapperPackage, "(preview)") {
+			t.Fatalf("unexpected (preview) in secrets-kms-serverless %s stage2WrapperPackage: %q", lang, entry.Stage2WrapperPackage)
+		}
+		if len(entry.Stage2MissingOperations) != 0 {
+			t.Fatalf("expected empty secrets-kms-serverless %s stage2MissingOperations, got %v", lang, entry.Stage2MissingOperations)
+		}
+		if len(entry.Stage2ImplementedOperations) < 20 {
+			t.Fatalf("expected >= 20 secrets-kms-serverless %s stage2ImplementedOperations, got %d", lang, len(entry.Stage2ImplementedOperations))
+		}
 	}
 }

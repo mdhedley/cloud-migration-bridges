@@ -371,6 +371,16 @@ def _extract_number_set(val: Any) -> tuple[list[str], list[bool]] | None:
     return nums, is_str
 
 
+def escape_meta_path_segment(seg: str) -> str:
+    """Escape a single _ddb_meta path segment matching Stage 1 ddbcore.escapeMetaPathSegment."""
+    return (
+        seg.replace("~", "~0")
+        .replace(".", "~1")
+        .replace("[", "~2")
+        .replace("]", "~3")
+    )
+
+
 def _av_to_native(
     path: str,
     av: dict[str, Any],
@@ -400,7 +410,7 @@ def _av_to_native(
         ]
     if "M" in av:
         return {
-            k: _av_to_native(f"{path}.{k}", v, sets, big_nums, ns_exact)
+            k: _av_to_native(f"{path}.{escape_meta_path_segment(k)}", v, sets, big_nums, ns_exact)
             for k, v in av["M"].items()
         }
     if "SS" in av:
@@ -487,7 +497,7 @@ def _native_to_av(
     if isinstance(val, dict):
         return {
             "M": {
-                k: _native_to_av(f"{path}.{k}", v, sets, big_nums, ns_exact)
+                k: _native_to_av(f"{path}.{escape_meta_path_segment(k)}", v, sets, big_nums, ns_exact)
                 for k, v in val.items()
             }
         }
@@ -521,7 +531,7 @@ def item_to_document_fields(
     ns_exact: dict[str, list[str]] = {}
     fields = {}
     for k, av in item.items():
-        fields[k] = _av_to_native(k, av, sets, big_nums, ns_exact)
+        fields[k] = _av_to_native(escape_meta_path_segment(k), av, sets, big_nums, ns_exact)
 
     meta: dict[str, Any] = {}
     if sets:
@@ -569,7 +579,7 @@ def document_fields_to_item(
     for k, v in fields.items():
         if k in (DDB_META_FIELD, STRICT_RAW_FIELD, STRICT_VER_FIELD) or k.startswith("_bridge_"):
             continue
-        out[k] = _native_to_av(k, v, sets, big_nums, ns_exact)
+        out[k] = _native_to_av(escape_meta_path_segment(k), v, sets, big_nums, ns_exact)
     return out
 
 

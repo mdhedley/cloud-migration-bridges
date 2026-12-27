@@ -82,6 +82,8 @@ import java.util.logging.Logger;
 import org.junit.jupiter.api.Test;
 
 class DynamoDbBridgeClientTest {
+    private static final Logger TEST_LOGGER = Logger.getLogger(DynamoDbBridgeClientTest.class.getName());
+
     private static final class InMemoryBackend implements DynamoDbBridgeClient.DocumentStoreBackend {
         final Map<String, Map<String, Map<String, Object>>> cols = new ConcurrentHashMap<>();
         final List<String> recordedReasons = new ArrayList<>();
@@ -1683,6 +1685,81 @@ class DynamoDbBridgeClientTest {
     }
 
     @Test
+    void updateItemAndScanPropagateAuditReasonAndRetrySafelyOnFakeFirestore() throws Exception {
+        String secret = "update-harness-secret";
+        AuditActor alice = AuditActor.builder().actor("alice@corp.com").oidcToken(secret).build();
+        try (FakeFirestoreHarness harness = new FakeFirestoreHarness();
+             DynamoDbBridgeClient client = DynamoDbBridgeClient.builder()
+                     .projectId("test-proj")
+                     .firestoreEndpoint("127.0.0.1:" + harness.port(), true)
+                     .build()) {
+            Map<String, DynamoAttributeValue> key = Map.of(
+                    "PK", DynamoAttributeValue.fromS("UPD_HARNESS_1"),
+                    "SK", DynamoAttributeValue.fromS("ITEM#1"));
+            try (AuditScope scope = client.withAuditActor(alice)) {
+                assertEquals("alice@corp.com", scope.actor().actor());
+                client.putItem("Orders", Map.of(
+                        "PK", DynamoAttributeValue.fromS("UPD_HARNESS_1"),
+                        "SK", DynamoAttributeValue.fromS("ITEM#1"),
+                        "status", DynamoAttributeValue.fromS("OPEN"),
+                        "count", DynamoAttributeValue.fromN("10")));
+
+                harness.captured.clear();
+                String retryTarget = "projects/test-proj/databases/(default)/documents/Orders/UPD_HARNESS_1#~#ITEM#1";
+                harness.abortOnceCommitTargets.add(retryTarget);
+
+                Map<String, DynamoAttributeValue> updated = client.updateItem(
+                        "Orders",
+                        key,
+                        "SET #s = :paid ADD #c :inc",
+                        "attribute_exists(PK) AND #s = :open",
+                        Map.of("#s", "status", "#c", "count"),
+                        Map.of(
+                                ":open", DynamoAttributeValue.fromS("OPEN"),
+                                ":paid", DynamoAttributeValue.fromS("PAID"),
+                                ":inc", DynamoAttributeValue.fromN("5")),
+                        "ALL_NEW");
+                assertEquals("PAID", updated.get("status").s());
+                assertEquals("15", updated.get("count").n());
+                assertAllCapturedHaveReasonAndNoSecret(harness.captured, secret, "update-retry");
+                assertTrue(harness.captured.stream().anyMatch(r -> r.method().endsWith("/BeginTransaction")));
+                assertTrue(harness.captured.stream().anyMatch(r -> r.method().endsWith("/BatchGetDocuments")));
+                assertTrue(harness.captured.stream().anyMatch(r -> r.method().endsWith("/Rollback")));
+                assertTrue(harness.captured.stream().anyMatch(r -> r.method().endsWith("/Commit")));
+                assertTrue(harness.captured.stream()
+                        .allMatch(r -> r.requestReason().contains("actor=alice@corp.com")
+                                && r.requestReason().contains("src=dynamodb.UpdateItem")));
+
+                // Verify server state wasn't double-incremented on ABORTED retry
+                Map<String, DynamoAttributeValue> fetched = client.getItem("Orders", key);
+                assertNotNull(fetched);
+                assertEquals("15", fetched.get("count").n());
+
+                // Condition check failure rolls back without committing
+                harness.captured.clear();
+                DynamoDbBridgeException.ConditionalCheckFailedException ccf = assertThrows(
+                        DynamoDbBridgeException.ConditionalCheckFailedException.class,
+                        () -> client.updateItem(
+                                "Orders",
+                                key,
+                                "SET #s = :closed",
+                                "#s = :open",
+                                Map.of("#s", "status"),
+                                Map.of(
+                                        ":open", DynamoAttributeValue.fromS("OPEN"),
+                                        ":closed", DynamoAttributeValue.fromS("CLOSED")),
+                                "ALL_NEW"));
+                assertNotNull(ccf.item());
+                assertEquals("PAID", ccf.item().get("status").s());
+                assertTrue(harness.captured.stream().anyMatch(r -> r.method().endsWith("/Rollback")));
+                assertFalse(harness.captured.stream().anyMatch(r -> r.method().endsWith("/Commit")));
+                assertTrue(harness.captured.stream()
+                        .allMatch(r -> r.requestReason().contains("src=dynamodb.UpdateItem")));
+            }
+        }
+    }
+
+    @Test
     void firestoreEndpointOptionsAndDnsTargetWorkInProcessWithoutEmulatorLeak() throws Exception {
         String secret = "inproc-secret";
         AuditActor alice = AuditActor.builder().actor("alice@corp.com").oidcToken(secret).build();
@@ -1735,8 +1812,8 @@ class DynamoDbBridgeClientTest {
                                     .document("TLS_INPROC")
                                     .get()
                                     .get(2, TimeUnit.SECONDS);
-                        } catch (ExecutionException | TimeoutException ignored) {
-                            // Expected once probe closes socket after TLS ClientHello.
+                        } catch (ExecutionException | TimeoutException expected) {
+                            assertNotNull(expected);
                         }
                     }
                     accepted.get(10, TimeUnit.SECONDS);
@@ -1838,7 +1915,7 @@ class DynamoDbBridgeClientTest {
                                         hijackCount.incrementAndGet();
                                     }
                                 } catch (SocketTimeoutException ignored) {
-                                    // Poll stop flag.
+                                    continue;
                                 } catch (IOException ignored) {
                                     break;
                                 }
@@ -1885,7 +1962,7 @@ class DynamoDbBridgeClientTest {
                                         hijackCount.incrementAndGet();
                                     }
                                 } catch (SocketTimeoutException ignored) {
-                                    // Poll stop flag.
+                                    continue;
                                 } catch (IOException ignored) {
                                     break;
                                 }
@@ -1948,8 +2025,8 @@ class DynamoDbBridgeClientTest {
                 stream.sorted(Comparator.reverseOrder()).forEach(path -> {
                     try {
                         Files.deleteIfExists(path);
-                    } catch (IOException ignored) {
-                        // Best-effort temp cleanup.
+                    } catch (IOException ex) {
+                        TEST_LOGGER.log(Level.FINE, "Best-effort temp cleanup failed for " + path, ex);
                     }
                 });
             }
@@ -2049,8 +2126,8 @@ class DynamoDbBridgeClientTest {
                             .document("TLS_PROBE")
                             .get()
                             .get(2, TimeUnit.SECONDS);
-                } catch (ExecutionException | TimeoutException ignored) {
-                    // Expected once parent probe closes socket after verifying TLS ClientHello.
+                } catch (ExecutionException | TimeoutException expected) {
+                    TEST_LOGGER.log(Level.FINE, "Expected TLS probe termination", expected);
                 }
             }
         }

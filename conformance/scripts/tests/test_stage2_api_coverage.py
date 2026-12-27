@@ -64,6 +64,23 @@ def _extract_go_receiver_methods(go_path: pathlib.Path, receiver_type: str) -> s
     return {m.group(1) for m in method_re.finditer(text)}
 
 
+def _extract_java_public_methods(java_path: pathlib.Path, class_name: str) -> set[str]:
+    text = java_path.read_text(encoding="utf-8")
+    class_re = re.compile(
+        rf"public\s+(?:final\s+|static\s+|abstract\s+)*class\s+{re.escape(class_name)}\b"
+    )
+    match = class_re.search(text)
+    if not match:
+        raise AssertionError(f"Class {class_name} not found in {java_path}")
+    body = text[match.start() :]
+    method_re = re.compile(
+        r"^\s*public\s+(?:static\s+|final\s+|synchronized\s+)*"
+        r"(?:<[^>]+>\s+)?[\w<>\[\]?.,\s]+\s+([a-z]\w*)\s*\(",
+        re.MULTILINE,
+    )
+    return {m.group(1) for m in method_re.finditer(body)}
+
+
 class TestStage2ApiCoverageParity(unittest.TestCase):
     def test_schema_declares_stage2_per_language_coverage_fields(self) -> None:
         schema = json.loads((MANIFESTS_DIR / "schema.json").read_text(encoding="utf-8"))
@@ -125,99 +142,463 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             )
 
     def test_partial_dotnet_and_go_manifests_match_actual_source_methods(self) -> None:
-        # 1. .NET S3BridgeClient exposes only ValidateMultipartParts (no object I/O methods)
+        # 1. Storage GA (.NET S3BridgeClient + BlobServiceBridgeClient, TS, Java)
         s3_cs_methods = _extract_cs_public_methods(
             REPO_ROOT / "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/S3BridgeClient.cs",
             "S3BridgeClient",
         )
-        self.assertIn("ValidateMultipartParts", s3_cs_methods)
-        for missing_op in ("PutObject", "GetObject", "DeleteObject", "ListObjectsV2"):
-            self.assertNotIn(missing_op, s3_cs_methods)
+        for present_op in (
+            "PutObject",
+            "PutObjectAsync",
+            "GetObject",
+            "GetObjectAsync",
+            "DeleteObject",
+            "DeleteObjectAsync",
+            "DeleteObjects",
+            "DeleteObjectsAsync",
+            "ListObjectsV2",
+            "ListObjectsV2Async",
+            "GetBucketTagging",
+            "GetBucketTaggingAsync",
+            "CreateMultipartUpload",
+            "CreateMultipartUploadAsync",
+            "UploadPart",
+            "UploadPartAsync",
+            "CompleteMultipartUpload",
+            "CompleteMultipartUploadAsync",
+            "ValidateMultipartParts",
+        ):
+            self.assertIn(present_op, s3_cs_methods)
+
+        blob_cs_methods = _extract_cs_public_methods(
+            REPO_ROOT / "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/BlobServiceBridgeClient.cs",
+            "BlobServiceBridgeClient",
+        )
+        for present_op in (
+            "ListContainers",
+            "ListContainersAsync",
+            "ListBlobs",
+            "ListBlobsAsync",
+            "UploadBlockBlob",
+            "UploadBlockBlobAsync",
+            "DownloadBlob",
+            "DownloadBlobAsync",
+            "DeleteBlob",
+            "DeleteBlobAsync",
+            "StageBlock",
+            "StageBlockAsync",
+            "StageBlockKey",
+            "CommitBlockList",
+            "CommitBlockListAsync",
+            "ValidatePageRange",
+            "UploadPages",
+            "UploadPagesAsync",
+            "SetStandardBlobTier",
+            "SetStandardBlobTierAsync",
+            "AcquireLease",
+            "AcquireLeaseAsync",
+        ):
+            self.assertIn(present_op, blob_cs_methods)
 
         storage_manifest = json.loads((MANIFESTS_DIR / "storage-s3-azureblob.manifest.json").read_text(encoding="utf-8"))
         cs_storage = storage_manifest["sdkIdentifiers"]["csharp"]
-        self.assertEqual(cs_storage.get("stage2Maturity"), "preview")
-        self.assertIn("S3.ValidateMultipartParts", cs_storage.get("stage2ImplementedOperations", []))
-        for false_claim in ("S3.PutObject", "S3.GetObject", "S3.DeleteObject", "S3.ListObjectsV2"):
-            self.assertNotIn(false_claim, cs_storage.get("stage2ImplementedOperations", []))
-            self.assertIn(false_claim, cs_storage.get("stage2MissingOperations", []))
+        self.assertEqual(cs_storage.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", cs_storage.get("stage2WrapperPackage", ""))
+        self.assertEqual(cs_storage.get("stage2MissingOperations", []), [])
+        for op in (
+            "S3.PutObject",
+            "S3.GetObject",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.AcquireLease",
+        ):
+            self.assertIn(op, cs_storage.get("stage2ImplementedOperations", []))
 
-        # 2. .NET SecretsKmsBridgeClient exposes only GetSecretValue
+        for lang in ("typescript", "java"):
+            lang_storage = storage_manifest["sdkIdentifiers"][lang]
+            self.assertEqual(lang_storage.get("stage2Maturity"), "ga")
+            self.assertNotIn("(preview)", lang_storage.get("stage2WrapperPackage", ""))
+            self.assertEqual(lang_storage.get("stage2MissingOperations", []), [])
+            for s3_op in (
+                "S3.PutObject",
+                "S3.GetObject",
+                "S3.DeleteObject",
+                "S3.DeleteObjects",
+                "S3.ListObjectsV2",
+                "S3.GetBucketTagging",
+                "S3.CreateMultipartUpload",
+                "S3.UploadPart",
+                "S3.CompleteMultipartUpload",
+            ):
+                self.assertIn(s3_op, lang_storage.get("stage2ImplementedOperations", []))
+            self.assertIn("Blob.DeleteBlob", lang_storage.get("stage2ImplementedOperations", []))
+
+        # 2. .NET SecretsKmsBridgeClient exposes all 20 GA operations (sync + async) + RestoreSecret
         sk_cs_methods = _extract_cs_public_methods(
             REPO_ROOT / "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/SecretsKmsBridgeClient.cs",
             "SecretsKmsBridgeClient",
         )
-        self.assertIn("GetSecretValue", sk_cs_methods)
-        for missing_op in ("PutSecretValue", "KmsEncrypt", "KmsDecrypt"):
-            self.assertNotIn(missing_op, sk_cs_methods)
+        expected_cs_sk_methods = (
+            "CreateSecret",
+            "CreateSecretAsync",
+            "PutSecretValue",
+            "PutSecretValueAsync",
+            "GetSecretValue",
+            "GetSecretValueAsync",
+            "DeleteSecret",
+            "DeleteSecretAsync",
+            "RestoreSecret",
+            "RestoreSecretAsync",
+            "PutParameter",
+            "PutParameterAsync",
+            "GetParameter",
+            "GetParameterAsync",
+            "DeleteParameter",
+            "DeleteParameterAsync",
+            "KmsEncrypt",
+            "KmsEncryptAsync",
+            "KmsDecrypt",
+            "KmsDecryptAsync",
+            "KmsGenerateDataKey",
+            "KmsGenerateDataKeyAsync",
+            "KmsSign",
+            "KmsSignAsync",
+            "KvSetSecret",
+            "KvSetSecretAsync",
+            "KvGetSecret",
+            "KvGetSecretAsync",
+            "KvGetKey",
+            "KvGetKeyAsync",
+            "KvSign",
+            "KvSignAsync",
+            "KvGetCertificate",
+            "KvGetCertificateAsync",
+            "SetConfigurationSetting",
+            "SetConfigurationSettingAsync",
+            "GetConfigurationSetting",
+            "GetConfigurationSettingAsync",
+            "SetReadOnly",
+            "SetReadOnlyAsync",
+            "DeleteConfigurationSetting",
+            "DeleteConfigurationSettingAsync",
+        )
+        for op in expected_cs_sk_methods:
+            self.assertIn(op, sk_cs_methods, f"SecretsKmsBridgeClient missing GA method {op}")
 
         sk_manifest = json.loads((MANIFESTS_DIR / "secrets-kms-serverless.manifest.json").read_text(encoding="utf-8"))
-        cs_sk = sk_manifest["sdkIdentifiers"]["csharp"]
-        self.assertEqual(cs_sk.get("stage2Maturity"), "preview")
-        self.assertIn("SecretsManager.GetSecretValue", cs_sk.get("stage2ImplementedOperations", []))
-        for false_claim in ("SecretsManager.PutSecretValue", "KMS.Encrypt", "KMS.Decrypt"):
-            self.assertNotIn(false_claim, cs_sk.get("stage2ImplementedOperations", []))
-            self.assertIn(false_claim, cs_sk.get("stage2MissingOperations", []))
+        canonical_sk_ops = tuple(sk_manifest["sdkIdentifiers"]["python"]["stage2ImplementedOperations"])
+        self.assertEqual(len(canonical_sk_ops), 20)
+        for lang in ("typescript", "java", "csharp", "go"):
+            entry = sk_manifest["sdkIdentifiers"][lang]
+            self.assertEqual(entry.get("stage2Maturity"), "ga", f"secrets-kms-serverless:{lang} must be ga")
+            self.assertNotIn("(preview)", entry.get("stage2WrapperPackage", ""))
+            self.assertFalse(entry.get("stage2MissingOperations"), f"secrets-kms-serverless:{lang} must have no missing ops")
+            for op in canonical_sk_ops:
+                self.assertIn(op, entry.get("stage2ImplementedOperations", []), f"secrets-kms-serverless:{lang} missing {op}")
 
-        # 3. Go awsdynamodb Client implements PutItem/GetItem/DeleteItem/TransactWritePuts only
+        ts_clients = (REPO_ROOT / "sdks/typescript/packages/secrets-config-kms/src/clients.ts").read_text(encoding="utf-8")
+        for ts_symbol in (
+            "createSecret(",
+            "putSecretValue(",
+            "getSecretValue(",
+            "deleteSecret(",
+            "putParameter(",
+            "getParameter(",
+            "deleteParameter(",
+            "generateDataKey(",
+            "sign(",
+            "class SecretClient",
+            "class KeyClient",
+            "class CertificateClient",
+            "class ConfigurationClient",
+        ):
+            self.assertIn(ts_symbol, ts_clients)
+
+        java_client = (
+            REPO_ROOT
+            / "sdks/java/secrets-config-kms/src/main/java/io/github/mdhedley/cloudmigrationbridges/secretskms/SecretsKmsBridgeClient.java"
+        ).read_text(encoding="utf-8")
+        for java_method in (
+            "createSecret(",
+            "putSecretValue(",
+            "getSecretValue(",
+            "deleteSecret(",
+            "restoreSecret(",
+            "putParameter(",
+            "getParameter(",
+            "deleteParameter(",
+            "kmsEncrypt(",
+            "kmsDecrypt(",
+            "kmsGenerateDataKey(",
+            "kmsSign(",
+            "kvSetSecret(",
+            "kvGetSecret(",
+            "kvGetKey(",
+            "kvSign(",
+            "kvGetCertificate(",
+            "setConfigurationSetting(",
+            "getConfigurationSetting(",
+            "setReadOnly(",
+            "deleteConfigurationSetting(",
+        ):
+            self.assertIn(java_method, java_client)
+
+        # 3. Go awsdynamodb Client is GA with full core data-plane operations
         go_ddb_methods = _extract_go_receiver_methods(
             REPO_ROOT / "sdks/go/awsdynamodb/client.go",
             "Client",
         )
-        for present_op in ("PutItem", "GetItem", "DeleteItem", "TransactWritePuts"):
+        for present_op in (
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "QueryPage",
+            "Scan",
+            "ScanPage",
+            "ExecuteStatement",
+            "TransactWritePuts",
+        ):
             self.assertIn(present_op, go_ddb_methods)
-        for missing_op in ("Query", "Scan", "UpdateItem", "ExecuteStatement"):
-            self.assertNotIn(missing_op, go_ddb_methods)
 
         ddb_manifest = json.loads((MANIFESTS_DIR / "aws-dynamodb.manifest.json").read_text(encoding="utf-8"))
         go_ddb = ddb_manifest["sdkIdentifiers"]["go"]
-        self.assertEqual(go_ddb.get("stage2Maturity"), "preview")
-        for present_op in ("PutItem", "GetItem", "DeleteItem", "TransactWritePuts"):
+        self.assertEqual(go_ddb.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", go_ddb.get("stage2WrapperPackage", ""))
+        for present_op in (
+            "PutItem",
+            "GetItem",
+            "DeleteItem",
+            "UpdateItem",
+            "Query",
+            "Scan",
+            "ExecuteStatement",
+            "TransactWritePuts",
+        ):
             self.assertIn(present_op, go_ddb.get("stage2ImplementedOperations", []))
-        for missing_op in ("Query", "Scan", "UpdateItem", "ExecuteStatement"):
-            self.assertNotIn(missing_op, go_ddb.get("stage2ImplementedOperations", []))
-            self.assertIn(missing_op, go_ddb.get("stage2MissingOperations", []))
+        self.assertEqual(
+            set(go_ddb.get("stage2MissingOperations", [])),
+            {"BatchGetItem", "BatchWriteItem", "TransactGetItems"},
+        )
 
-        # 4. Go s3adv Client implements PutObject + ValidateMultipartParts only
+        # 4. Go s3adv & azblob Clients are GA
         go_s3_methods = _extract_go_receiver_methods(
             REPO_ROOT / "sdks/go/s3adv/client.go",
             "Client",
         )
-        self.assertIn("PutObject", go_s3_methods)
-        self.assertIn("ValidateMultipartParts", go_s3_methods)
-        for missing_op in ("GetObject", "DeleteObject", "ListObjectsV2"):
-            self.assertNotIn(missing_op, go_s3_methods)
+        for present_op in (
+            "PutObject",
+            "GetObject",
+            "GetObjectRange",
+            "DeleteObject",
+            "DeleteObjects",
+            "ListObjectsV2",
+            "GetBucketTagging",
+            "CreateMultipartUpload",
+            "UploadPart",
+            "CompleteMultipartUpload",
+            "ValidateMultipartParts",
+        ):
+            self.assertIn(present_op, go_s3_methods)
+
+        go_blob_methods = _extract_go_receiver_methods(
+            REPO_ROOT / "sdks/go/azblob/client.go",
+            "Client",
+        )
+        for present_op in (
+            "ListContainers",
+            "ListBlobs",
+            "UploadBlockBlob",
+            "DownloadBlob",
+            "DownloadBlobRange",
+            "DeleteBlob",
+            "StageBlock",
+            "CommitBlockList",
+            "ValidatePageRange",
+            "UploadPages",
+            "SetStandardBlobTier",
+            "ComposeTree",
+            "AcquireLease",
+        ):
+            self.assertIn(present_op, go_blob_methods)
 
         go_storage = storage_manifest["sdkIdentifiers"]["go"]
-        self.assertEqual(go_storage.get("stage2Maturity"), "preview")
-        self.assertIn("S3.PutObject", go_storage.get("stage2ImplementedOperations", []))
-        self.assertIn("S3.ValidateMultipartParts", go_storage.get("stage2ImplementedOperations", []))
-        for missing_op in ("S3.GetObject", "S3.DeleteObject", "S3.ListObjectsV2"):
-            self.assertNotIn(missing_op, go_storage.get("stage2ImplementedOperations", []))
-            self.assertIn(missing_op, go_storage.get("stage2MissingOperations", []))
+        self.assertEqual(go_storage.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", go_storage.get("stage2WrapperPackage", ""))
+        self.assertEqual(go_storage.get("stage2MissingOperations", []), [])
+        for op in (
+            "S3.PutObject",
+            "S3.GetObject",
+            "S3.GetObjectRange",
+            "S3.DeleteObject",
+            "S3.DeleteObjects",
+            "S3.ListObjectsV2",
+            "S3.GetBucketTagging",
+            "S3.CreateMultipartUpload",
+            "S3.UploadPart",
+            "S3.CompleteMultipartUpload",
+            "S3.ValidateMultipartParts",
+            "Blob.ListContainers",
+            "Blob.ListBlobs",
+            "Blob.UploadBlockBlob",
+            "Blob.DownloadBlob",
+            "Blob.DownloadBlobRange",
+            "Blob.DeleteBlob",
+            "Blob.StageBlock",
+            "Blob.CommitBlockList",
+            "Blob.UploadPages",
+            "Blob.SetStandardBlobTier",
+            "Blob.ComposeTree",
+            "Blob.AcquireLease",
+        ):
+            self.assertIn(op, go_storage.get("stage2ImplementedOperations", []))
 
-        # 5. Go secretskms Client is preview (GetSecretValue, KMSEncrypt, KMSDecrypt only)
+        # 5. Go secretskms Client is GA across all 20 operations + RestoreSecret
+        go_sk_methods = _extract_go_receiver_methods(
+            REPO_ROOT / "sdks/go/secretskms/client.go",
+            "Client",
+        )
+        for present_op in (
+            "CreateSecret",
+            "PutSecretValue",
+            "GetSecretValue",
+            "GetSecretValueWithOptions",
+            "DeleteSecret",
+            "RestoreSecret",
+            "PutParameter",
+            "GetParameter",
+            "DeleteParameter",
+            "KMSEncrypt",
+            "KMSDecrypt",
+            "KMSGenerateDataKey",
+            "KMSSign",
+            "KVSetSecret",
+            "KVGetSecret",
+            "KVGetKey",
+            "KVSign",
+            "KVGetCertificate",
+            "SetConfigurationSetting",
+            "GetConfigurationSetting",
+            "SetReadOnly",
+            "DeleteConfigurationSetting",
+        ):
+            self.assertIn(present_op, go_sk_methods, f"Go secretskms Client missing GA method {present_op}")
+
         go_sk = sk_manifest["sdkIdentifiers"]["go"]
-        self.assertEqual(go_sk.get("stage2Maturity"), "preview")
-        self.assertIn("SecretsManager.GetSecretValue", go_sk.get("stage2ImplementedOperations", []))
-        self.assertIn("KMS.Encrypt", go_sk.get("stage2ImplementedOperations", []))
-        self.assertIn("KMS.Decrypt", go_sk.get("stage2ImplementedOperations", []))
-        self.assertIn("SecretsManager.PutSecretValue", go_sk.get("stage2MissingOperations", []))
+        self.assertEqual(go_sk.get("stage2Maturity"), "ga")
+        self.assertFalse(go_sk.get("stage2MissingOperations"))
+        for op in canonical_sk_ops:
+            self.assertIn(op, go_sk.get("stage2ImplementedOperations", []))
 
-        # 6. .NET DynamoDb is also marked preview (lacks Query and UpdateItem)
+    def test_dynamodb_csharp_ga_manifest_matches_actual_source_methods(self) -> None:
+        cs_ddb_methods = _extract_cs_public_methods(
+            REPO_ROOT / "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/DynamoDbBridgeClient.cs",
+            "DynamoDbBridgeClient",
+        )
+        for op in (
+            "PutItemAsync",
+            "GetItemAsync",
+            "DeleteItemAsync",
+            "UpdateItemAsync",
+            "QueryAsync",
+            "ScanPageAsync",
+            "ScanAsync",
+            "ExecutePartiQLAsync",
+            "TransactWritePutsAsync",
+        ):
+            self.assertIn(op, cs_ddb_methods)
+
+        ddb_manifest = json.loads((MANIFESTS_DIR / "aws-dynamodb.manifest.json").read_text(encoding="utf-8"))
         cs_ddb = ddb_manifest["sdkIdentifiers"]["csharp"]
-        self.assertEqual(cs_ddb.get("stage2Maturity"), "preview")
-        self.assertIn("Query", cs_ddb.get("stage2MissingOperations", []))
-        self.assertIn("UpdateItem", cs_ddb.get("stage2MissingOperations", []))
+        self.assertEqual(cs_ddb.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", cs_ddb.get("stage2WrapperPackage", ""))
+        self.assertEqual(
+            set(cs_ddb.get("stage2ImplementedOperations", [])),
+            {
+                "PutItem",
+                "GetItem",
+                "DeleteItem",
+                "UpdateItem",
+                "Query",
+                "Scan",
+                "ExecuteStatement",
+                "TransactWritePuts",
+            },
+        )
+        self.assertEqual(
+            set(cs_ddb.get("stage2MissingOperations", [])),
+            {"BatchGetItem", "BatchWriteItem", "TransactGetItems"},
+        )
+
+    def test_dynamodb_java_ga_manifest_matches_actual_source_methods(self) -> None:
+        java_ddb_methods = _extract_java_public_methods(
+            REPO_ROOT
+            / "sdks/java/aws-dynamodb/src/main/java/io/github/mdhedley/cloudmigrationbridges/aws/dynamodb/DynamoDbBridgeClient.java",
+            "DynamoDbBridgeClient",
+        )
+        for present_op in (
+            "putItem",
+            "getItem",
+            "deleteItem",
+            "updateItem",
+            "queryItems",
+            "queryPage",
+            "scan",
+            "scanPage",
+            "executePartiQL",
+            "transactWritePuts",
+        ):
+            self.assertIn(present_op, java_ddb_methods)
+
+        ddb_manifest = json.loads((MANIFESTS_DIR / "aws-dynamodb.manifest.json").read_text(encoding="utf-8"))
+        java_ddb = ddb_manifest["sdkIdentifiers"]["java"]
+        self.assertEqual(java_ddb.get("stage2Maturity"), "ga")
+        self.assertNotIn("(preview)", java_ddb.get("stage2WrapperPackage", ""))
+        self.assertEqual(
+            java_ddb.get("stage2ImplementedOperations"),
+            [
+                "PutItem",
+                "GetItem",
+                "DeleteItem",
+                "UpdateItem",
+                "Query",
+                "Scan",
+                "ExecuteStatement",
+                "TransactWritePuts",
+            ],
+        )
+        self.assertEqual(
+            set(java_ddb.get("stage2MissingOperations", [])),
+            {"BatchGetItem", "BatchWriteItem", "TransactGetItems"},
+        )
 
     def test_partial_dotnet_csproj_packages_marked_as_preview(self) -> None:
-        preview_projects = (
-            "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/CloudMigrationBridges.Aws.S3Advanced.csproj",
-            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/CloudMigrationBridges.SecretsConfigKms.csproj",
-            "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/CloudMigrationBridges.Azure.BlobStorage.csproj",
+        ga_projects = (
             "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/CloudMigrationBridges.Aws.DynamoDb.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/CloudMigrationBridges.Aws.S3Advanced.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/CloudMigrationBridges.Azure.BlobStorage.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/CloudMigrationBridges.SecretsConfigKms.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Azure.Cosmos/CloudMigrationBridges.Azure.Cosmos.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Aws.SqsSns/CloudMigrationBridges.Aws.SqsSns.csproj",
+            "sdks/dotnet/src/CloudMigrationBridges.Azure.ServiceBus/CloudMigrationBridges.Azure.ServiceBus.csproj",
         )
-        for rel in preview_projects:
+        for rel in ga_projects:
             root = ET.fromstring((REPO_ROOT / rel).read_text(encoding="utf-8"))
             pg = root.find("PropertyGroup")
             self.assertIsNotNone(pg, f"{rel} missing PropertyGroup")
@@ -225,9 +606,9 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
             ver = (pg.findtext("Version") or "").strip()
             desc = (pg.findtext("Description") or "").strip()
             tags = (pg.findtext("PackageTags") or "").strip().lower()
-            self.assertIn("-preview.", ver, f"{rel} must set a prerelease -preview. Version (got {ver!r})")
-            self.assertIn("[Preview]", desc, f"{rel} Description must include '[Preview]' (got {desc!r})")
-            self.assertIn("preview", tags, f"{rel} PackageTags must include 'preview' (got {tags!r})")
+            self.assertNotIn("-preview.", ver, f"{rel} GA package must not set -preview. Version (got {ver!r})")
+            self.assertNotIn("[Preview]", desc, f"{rel} GA Description must not include '[Preview]' (got {desc!r})")
+            self.assertNotIn("preview", tags.split(";"), f"{rel} GA PackageTags must not include 'preview' (got {tags!r})")
 
         # Directory.Build.props must retain exact base <Version>0.5.2</Version> for publish-sdks.yml
         props_text = (REPO_ROOT / "sdks/dotnet/Directory.Build.props").read_text(encoding="utf-8")
@@ -236,39 +617,59 @@ class TestStage2ApiCoverageParity(unittest.TestCase):
     def test_docs_and_portal_accurately_reflect_preview_and_per_language_coverage(self) -> None:
         sdks_readme = (REPO_ROOT / "sdks/README.md").read_text(encoding="utf-8")
         self.assertIn("Per-Language Stage 2 Maturity", sdks_readme)
-        self.assertIn("Preview", sdks_readme)
         self.assertIn("ValidateMultipartParts", sdks_readme)
         self.assertIn("GetSecretValue", sdks_readme)
 
         dotnet_readme = (REPO_ROOT / "sdks/dotnet/README.md").read_text(encoding="utf-8")
-        self.assertIn("Preview", dotnet_readme)
+        self.assertIn("All 8 .NET packages are **GA**", dotnet_readme)
         self.assertIn("ValidateMultipartParts", dotnet_readme)
 
         go_readme = (REPO_ROOT / "sdks/go/README.md").read_text(encoding="utf-8")
-        self.assertIn("Preview", go_readme)
         self.assertIn("ExecuteStatement", go_readme)
+        self.assertIn("All 8 Go modules are **GA**", go_readme)
 
         for rel in (
             "sdks/dotnet/src/CloudMigrationBridges.Aws.S3Advanced/README.md",
-            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/README.md",
             "sdks/dotnet/src/CloudMigrationBridges.Azure.BlobStorage/README.md",
-            "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/README.md",
-            "sdks/go/awsdynamodb/README.md",
             "sdks/go/s3adv/README.md",
-            "sdks/go/secretskms/README.md",
             "sdks/go/azblob/README.md",
+            "sdks/dotnet/src/CloudMigrationBridges.SecretsConfigKms/README.md",
+            "sdks/go/secretskms/README.md",
+            "sdks/typescript/packages/secrets-config-kms/README.md",
+            "sdks/java/secrets-config-kms/README.md",
         ):
             txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
-            self.assertIn("Preview", txt, f"{rel} must clearly state Preview status")
+            self.assertIn("GA", txt, f"{rel} must clearly state GA status")
+            self.assertIsNone(re.search(r"\bpreview\b", txt, re.IGNORECASE), f"{rel} must not contain Preview")
+
+        for rel in (
+            "sdks/go/awsdynamodb/README.md",
+            "sdks/dotnet/src/CloudMigrationBridges.Aws.DynamoDb/README.md",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("Maturity: GA", txt, f"{rel} must state Maturity: GA")
+            self.assertNotIn("Maturity: Preview", txt)
+            self.assertNotIn("**Preview**", txt)
 
         pub_doc = (REPO_ROOT / "docs/playbooks/registry-publishing.md").read_text(encoding="utf-8")
-        self.assertIn("preview", pub_doc.lower())
+        self.assertIn("All 40 Stage 2 SDK packages", pub_doc)
+        self.assertNotIn("CloudMigrationBridges.SecretsConfigKms", pub_doc)
 
         portal = json.loads(PORTAL_DATA_PATH.read_text(encoding="utf-8"))
         by_id = {b["bridgeId"]: b for b in portal["bridges"]}
-        self.assertEqual(by_id["aws-dynamodb"]["sdkIdentifiers"]["go"].get("stage2Maturity"), "preview")
-        self.assertEqual(by_id["storage-s3-azureblob"]["sdkIdentifiers"]["csharp"].get("stage2Maturity"), "preview")
-        self.assertEqual(by_id["secrets-kms-serverless"]["sdkIdentifiers"]["csharp"].get("stage2Maturity"), "preview")
+        for bridge in portal["bridges"]:
+            sdk_ids = bridge.get("sdkIdentifiers") or {}
+            for lang in LANGUAGES:
+                entry = sdk_ids.get(lang)
+                if isinstance(entry, dict) and entry.get("stage2Maturity"):
+                    self.assertIn(
+                        entry.get("stage2Maturity"),
+                        {"ga", "core_only"},
+                        f"{bridge['bridgeId']} {lang} must not remain preview (got {entry.get('stage2Maturity')!r})",
+                    )
+        for bid in ("aws-dynamodb", "storage-s3-azureblob", "secrets-kms-serverless"):
+            for lang in LANGUAGES:
+                self.assertEqual(by_id[bid]["sdkIdentifiers"][lang].get("stage2Maturity"), "ga")
 
 
 if __name__ == "__main__":

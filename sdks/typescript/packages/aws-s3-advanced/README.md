@@ -1,6 +1,6 @@
 # @cloud-migration-bridges/aws-s3-advanced
 
-Stage 2 source-compatible AWS S3 Advanced TypeScript SDK (`S3Client`) backed directly by Cloud Storage (`@google-cloud/storage`) with S3 multipart compose, checksums, `aws-chunked` decoding, and 4-layer audit attribution.
+**Maturity: GA (`0.5.2`)** — Stage 2 source-compatible AWS S3 Advanced TypeScript SDK (`S3Client`) backed directly by Cloud Storage (`@google-cloud/storage`) with object CRUD, `listObjectsV2`, `deleteObjects`, S3 multipart compose, checksums, `aws-chunked` decoding, and 4-layer audit attribution.
 
 ## Installation
 
@@ -71,8 +71,8 @@ console.log(buckets.map((b) => b.name));
 
 ## Key Exports & Features
 
-- **Client:** `S3Client` (extends `BridgeClient<Storage>` — methods `putObject`, `getBucketTagging`, `createMultipartUpload`, `uploadPart`, `completeMultipartUpload`).
-- **Errors:** `S3ServiceException` (`NoSuchUpload`, `MalformedXML`, `InvalidPartOrder`, `InvalidPart`, `EntityTooSmall`).
+- **Client:** `S3Client` (extends `BridgeClient<Storage>` — methods `putObject`, `getObject`, `deleteObject`, `deleteObjects`, `listObjectsV2`, `getBucketTagging`, `createMultipartUpload`, `uploadPart`, `completeMultipartUpload`).
+- **Errors & Helpers:** `S3ServiceException` (`NoSuchBucket`, `NoSuchKey`, `NoSuchUpload`, `AccessDenied`, `PreconditionFailed`, `InvalidRange`, `SlowDown`, `MalformedXML`, `InvalidPartOrder`, `InvalidPart`, `EntityTooSmall`), `mapGcsError`, `parseByteRange`.
 - **Checksums & Streaming Decoders:** `crc32B64`, `crc32cB64`, `crc64NvmeS3B64`, `sha256B64`, `stripAwsChunkedEncoding`, `decodeAwsChunked`.
 - **Native Tier-A Bridge:** Uses `@cloud-migration-bridges/core` for `SchemaMode`, `BridgeClient.native`, `withAuditActor`, `forAuditActor`, and GCS custom audit metadata headers (`x-goog-custom-audit-*`) without Wasm kernel overhead.
 

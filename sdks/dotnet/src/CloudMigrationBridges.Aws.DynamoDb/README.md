@@ -1,26 +1,26 @@
 # CloudMigrationBridges.Aws.DynamoDb
 
-> **Maturity: Preview (`0.5.0-preview.1`)** — `DynamoDbBridgeClient` currently exposes `PutItemAsync`, `GetItemAsync`, `DeleteItemAsync`, `ScanAsync`, `ExecutePartiQLAsync`, `TransactWritePutsAsync`, and Wasm expression/PartiQL helpers. `Query`, `UpdateItem`, `BatchGetItem`, and `BatchWriteItem` are **not yet wrapped** in .NET — use `client.NativeClient` (`Google.Cloud.Firestore.FirestoreDb`) or the Stage 1 Go `aws-dynamodb` sidecar for those operations.
+> **Maturity: GA (`0.5.2`)** — `DynamoDbBridgeClient` exposes the full core data plane: `PutItemAsync`, `GetItemAsync`, `DeleteItemAsync`, `UpdateItemAsync`, `QueryAsync`, `ScanPageAsync`, `ScanAsync`, `ExecutePartiQLAsync`, `TransactWritePutsAsync`, sparse GSI/LSI shadow index maintenance (`SetTableSchema` / `TableSchemas`), and Wasm query/expression helpers. `BatchGetItem`, `BatchWriteItem`, and `TransactGetItems` are not wrapped in Stage 2 — use `client.NativeClient` (`Google.Cloud.Firestore.FirestoreDb`) or the Stage 1 Go `aws-dynamodb` sidecar for those operations.
 
-Stage 2 .NET 8.0 **preview** wrapper (`0.5.0-preview.1`) for AWS DynamoDB workloads backed by Google Cloud Firestore (`Google.Cloud.Firestore`), with Wasm query/expression compilation and 4-layer audit attribution.
+Stage 2 .NET 8.0 wrapper (`0.5.2`) for AWS DynamoDB workloads backed by Google Cloud Firestore (`Google.Cloud.Firestore`), with Wasm query/expression compilation, transactional `UpdateItemAsync`, and 4-layer audit attribution.
 
 - **Package ID:** `CloudMigrationBridges.Aws.DynamoDb`
-- **Maturity / Version:** `Preview` (`0.5.0-preview.1`)
+- **Maturity / Version:** `GA` (`0.5.2`)
 - **Target Framework:** `net8.0`
 - **Namespace:** `CloudMigrationBridges.Aws.DynamoDb`
 - **Dependencies:** `Google.Cloud.Firestore`, `CloudMigrationBridges.Core`
 
 ## Key APIs
 
-- **`DynamoDbBridgeClient : BridgeClient<FirestoreDb>`:** `PutItemAsync`, `GetItemAsync`, `DeleteItemAsync`, `ScanAsync`, `ExecutePartiQLAsync`, `TransactWritePutsAsync`, `CompileDdbExpression`, `CompilePartiQL`, `EvaluateConditionExpression`, `ForAuditActor`, `NativeClient` (`FirestoreDb`).
-- **Models & Codec:** `DynamoDbBridgeOptions`, `DynamoAttributeValue` (`FromS`, `FromN`, `FromB`, `FromBool`, `FromNull`, `FromL`, `FromM`, `FromSs`, `FromNs`, `FromBs`), `TransactPutRequest`, `DynamoDbCodec`, `IDocumentStoreBackend`, `ITxContext`.
+- **`DynamoDbBridgeClient : BridgeClient<FirestoreDb>`:** `PutItemAsync`, `GetItemAsync`, `DeleteItemAsync`, `UpdateItemAsync`, `QueryAsync`, `ScanPageAsync`, `ScanAsync`, `ExecutePartiQLAsync`, `TransactWritePutsAsync`, `SetTableSchema`, `CompileDdbExpression`, `CompilePartiQL`, `EvaluateConditionExpression`, `ForAuditActor`, `NativeClient` (`FirestoreDb`).
+- **Models & Codec:** `DynamoDbBridgeOptions`, `DynamoAttributeValue` (`FromS`, `FromN`, `FromB`, `FromBool`, `FromNull`, `FromL`, `FromM`, `FromSs`, `FromNs`, `FromBs`), `TransactPutRequest`, `QueryPageResult`, `DynamoDbCodec`, `IDocumentStoreBackend`, `ITxContext`.
 - **Exceptions:** `DynamoDbBridgeException`, `ValidationException`, `ConditionalCheckFailedException`, `TransactionCanceledException`, `IdempotentParameterMismatchException`.
 
 > **Interface Note:** `DynamoDbBridgeClient` inherits `BridgeClient<FirestoreDb>` with idiomatic async methods rather than implementing `AWSSDK.DynamoDBv2.IAmazonDynamoDB`.
 
 ## Installing
 
-Packages are versioned `0.5.0-preview.1` (prerelease preview) and ready for local packing pending NuGet.org publication.
+Packages are versioned `0.5.2` and ready for local packing pending NuGet.org publication.
 
 ### Git Checkout + Project Reference
 
@@ -35,7 +35,7 @@ dotnet add path/to/YourApp.csproj reference \
 ```bash
 cd sdks/dotnet
 dotnet pack CloudMigrationBridges.sln --configuration Release --output ./nupkgs
-dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Aws.DynamoDb --version 0.5.0-preview.1 --source ./sdks/dotnet/nupkgs
+dotnet add path/to/YourApp.csproj package CloudMigrationBridges.Aws.DynamoDb --version 0.5.2 --source ./sdks/dotnet/nupkgs
 ```
 
 Consumer `nuget.config` snippet:
